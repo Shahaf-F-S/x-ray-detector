@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xray-detector"
+version = "0.1.0"
+description = "Drive-through X-ray portal simulator and hidden-threat detector for private vehicles at border crossings."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "xraylib>=4.1",      # NIST/xraylib attenuation and Compton cross-sections
+    "spekpy>=2.0",       # validated X-ray tube spectra
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+alpr = ["fast-alpr[onnx]"]  # existing ALPR model for FastAlprPlateReader; its ONNX weights download on first use
+
+[project.scripts]
+xray-detector = "xray_detector.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["xray_detector*"]
+
+[tool.setuptools.package-data]
+"xray_detector.viewer" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = ["slow: end-to-end tests that simulate full scans or train a model"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.format]
+# Black-compatible layout: a call or literal that does not fit opens its bracket at the end of the line, indents its
+# contents by one level and closes the bracket on its own line at the opening line's level.
+quote-style = "double"
+indent-style = "space"

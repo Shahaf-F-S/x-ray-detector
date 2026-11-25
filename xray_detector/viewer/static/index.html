@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>X-ray Dataset Viewer</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="6" width="18" height="12" rx="3"></rect>
+        <path d="M7 6v12M17 6v12M3 12h18" opacity="0.55"></path>
+      </svg>
+      <span>X-ray Dataset Viewer</span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="samples" class="active">Samples</button>
+      <button role="tab" data-tab="models">Models</button>
+    </nav>
+    <div class="data-path" id="data-path" title="Data directory"></div>
+    <button class="icon-button" id="theme-toggle" title="Switch light / dark theme" aria-label="Switch theme">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="8"></circle>
+        <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"></path>
+      </svg>
+    </button>
+  </header>
+
+  <main>
+    <section class="tab active" id="tab-samples">
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="segmented" id="split-switch"></div>
+          <div class="chips" id="label-chips"></div>
+          <div class="row">
+            <select id="type-filter" aria-label="Vehicle type"><option value="">All vehicle types</option></select>
+            <form id="goto-form"><input type="number" id="goto-input" min="0" placeholder="Go to #" aria-label="Go to sample"></form>
+          </div>
+        </div>
+        <div class="list-meta" id="list-meta"></div>
+        <div class="list" id="sample-list" tabindex="0"></div>
+      </aside>
+      <div class="content" id="sample-view">
+        <div class="empty">
+          <div>Pick a sample on the left.</div>
+          <div class="note"><span class="kbd">↑</span> <span class="kbd">↓</span> move through the list</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-models">
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="segmented" id="model-kind">
+            <button data-kind="vehicle" class="active">Vehicles</button>
+            <button data-kind="human">People</button>
+          </div>
+          <div class="row">
+            <select id="model-type" aria-label="Vehicle type"><option value="">All types</option></select>
+            <select id="model-split" aria-label="Split">
+              <option value="">All splits</option>
+              <option value="train">Train</option>
+              <option value="validation">Validation</option>
+              <option value="test">Test</option>
+            </select>
+          </div>
+        </div>
+        <div class="list-meta" id="model-meta"></div>
+        <div class="list" id="model-list" tabindex="0"></div>
+      </aside>
+      <div class="content" id="model-view">
+        <div class="empty">Pick a vehicle model or a body on the left.</div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
