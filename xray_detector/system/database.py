@@ -149,11 +149,17 @@ class StorageStats:
 
 class InspectionDatabase:
     def __init__(
-        self, path: str | Path, scan_codec: ArrayCodec = SCAN_CODEC, camera_codec: ArrayCodec = CAMERA_CODEC
+        self,
+        path: str | Path,
+        scan_codec: ArrayCodec = SCAN_CODEC,
+        camera_codec: ArrayCodec = CAMERA_CODEC,
+        worker_thread: bool = False,
     ) -> None:
+        """`worker_thread`: the database is used by another thread than the one opening it (one thread at a
+        time, as the live inspector's worker does)."""
         self.path, self.scan_codec, self.camera_codec = Path(path), scan_codec, camera_codec
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(self.path)
+        self.connection = sqlite3.connect(self.path, check_same_thread=not worker_thread)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.execute("PRAGMA journal_mode = WAL")

@@ -183,12 +183,7 @@ class Portal:
                 view_spec.spectrum(kv_offset)
 
     def output_grid(self, view: ScanView, vehicle_length_m: float) -> ColumnGrid:
-        """Fixed-length output window ending `front_margin` in front of the front bumper."""
-        motion = self.spec.motion
-        pitch = self.spec.views[view].output_pitch_m
-        n_columns = int(round(motion.window_length_m / pitch))
-        x_end = vehicle_length_m + motion.front_margin_m
-        return ColumnGrid(x_origin_m=x_end - n_columns * pitch + 0.5 * pitch, pitch_m=pitch, n_columns=n_columns)
+        return output_grid(self.spec, view=view, vehicle_length_m=vehicle_length_m)
 
     def scan(self, scene: Scene, rng: np.random.Generator, state: ScannerState | None = None) -> PortalScan:
         state = state or ScannerState.sample(self.spec, rng)
@@ -201,6 +196,16 @@ class Portal:
             views[view] = simulator.simulate(device_scene, motion, grid, state.tubes[view], rng)
 
         return PortalScan(state, views)
+
+
+def output_grid(spec: PortalSpec, view: ScanView, vehicle_length_m: float) -> ColumnGrid:
+    """Columns of a view's image: a fixed-length window along the vehicle frame (x = 0 at the rear bumper) that ends
+    `front_margin` in front of the front bumper. Simulated and live scans are resampled onto it."""
+    motion = spec.motion
+    pitch = spec.views[view].output_pitch_m
+    n_columns = int(round(motion.window_length_m / pitch))
+    x_end = vehicle_length_m + motion.front_margin_m
+    return ColumnGrid(x_origin_m=x_end - n_columns * pitch + 0.5 * pitch, pitch_m=pitch, n_columns=n_columns)
 
 
 def _motion_at(motion: VehicleMotion, lane_position_m: float) -> VehicleMotion:

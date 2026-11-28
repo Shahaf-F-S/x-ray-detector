@@ -26,7 +26,7 @@ from xray_detector.scene.assets.anatomy import (
 )
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.assets.clutter import spread_blanket
-from xray_detector.scene.assets.fleet import build_vehicle
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id, resolve_vehicle_id
 from xray_detector.scene.assets.humans import (
     REFERENCE_STATURE,
     BodyShape,
@@ -265,6 +265,13 @@ class RandomizationConfig:
     person_attempts: int = 12
     seating: SeatingSpec = SeatingSpec()
     realism: Realism = Realism.AUTO
+    vehicle_models: tuple[str, ...] = ()
+    """Vehicle models drawn from, uniformly (`python -m xray_detector catalog` lists them): converted models by key
+    or id (`toyota_camry_2012`, `real_sedan/toyota_camry_2012`) or procedural ones by id (`vehicle_suv/007`).
+    Empty: every model of the `vehicle_types`. The list is used as given in every split."""
+    bodies: tuple[int, ...] = ()
+    """Catalogue bodies (variant numbers) people are drawn from. Empty: the split's own bodies. The list is used as
+    given in every split, so one that mixes splits gives up evaluation on unseen bodies."""
     real_threat_share: float = 0.7
     """Share of weapons and explosives drawn from converted 3-D models (realistic scenes, kinds that have them);
     the rest are parametric variants, which keep the shapes varied."""
@@ -280,8 +287,8 @@ BLANKET_OVERHANG_M = 0.10
 LEAD_SHEET_OVERHANG_M = 0.06
 _COVERED_ZONES = frozenset({ZoneKind.REAR_SEAT_AREA, ZoneKind.CARGO_AREA})
 BENCH_SQUEEZE_M = 0.15
-"""Largest outward slide of an outboard passenger sharing a full three-seat row with a middle passenger. The stop
-cameras still attribute the head to the seat (`cameras.occupancy.MAX_RAY_DISTANCE_M`)."""
+"""Largest outward slide of an outboard passenger sharing a full three-seat row with a middle passenger (the head
+stays within the head region the occupancy fusion credits camera sight lines to, `volumetric.occupancy`)."""
 TRIM_CLEARANCE_M = 0.01
 """Smallest gap left between a squeezed passenger and the door trim."""
 NO_LINER_MARGIN_M = 0.08
@@ -303,7 +310,8 @@ class SceneRandomizer:
 
     @classmethod
     def for_split(cls, split: AssetSplit, config: RandomizationConfig | None = None) -> SceneRandomizer:
-        return cls(config or RandomizationConfig(), AssetLibrary(split))
+        config = config or RandomizationConfig()
+        return cls(config, AssetLibrary(split, bodies=tuple(config.bodies)))
 
     @cached_property
     def realistic(self) -> bool:
@@ -357,7 +365,10 @@ class SceneRandomizer:
     def _vehicle(self, rng: np.random.Generator, has_threat: bool) -> Vehicle:
         c = self.config
 
-        if self.realistic:
+        if c.vehicle_models:
+            model = model_from_id(resolve_vehicle_id(c.vehicle_models[int(rng.integers(len(c.vehicle_models)))]))
+
+        elif self.realistic:
             model = self.library.real_vehicle_model(c.vehicle_types, rng)
 
         else:

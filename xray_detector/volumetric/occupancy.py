@@ -16,18 +16,17 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from xray_detector.cameras.camera import OCCUPANT_CAMERAS, CameraCapture, CameraRig
-from xray_detector.cameras.occupancy import CameraOccupantLocator, _closest_point
+from xray_detector.cameras.occupancy import HeadRays, closest_point
 from xray_detector.cameras.person_detection import PersonDetection, SimulatedPersonDetector
 from xray_detector.data.storage import SampleStore
 from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
-from xray_detector.scene.labels import DetectionClass
-from xray_detector.volumetric.dataset import CLASSES
+from xray_detector.scene.labels import PERSON_CLASSES, DetectionClass
 from xray_detector.volumetric.evaluation import PassageResult
 from xray_detector.volumetric.objective import Detections
 
-PERSON_LABELS: Final = (CLASSES.index(DetectionClass.OCCUPANT), CLASSES.index(DetectionClass.HIDDEN_PERSON))
-HIDDEN_LABEL: Final = CLASSES.index(DetectionClass.HIDDEN_PERSON)
 UNMATCHED_GAP: Final = 1e6
+TRIANGULATED: Final = "3-D head"
+"""Credit of a head that two cameras' lines of sight place in 3-D."""
 
 
 @dataclass(frozen=True)
@@ -54,10 +53,11 @@ class SightLine:
 class FusedPerson:
     center_m: np.ndarray
     size_m: np.ndarray
-    label: int
+    label: DetectionClass
     score: float
     expected_visible: bool
     seen_by: list[str] = field(default_factory=list)
+    """What saw the person: camera names, and TRIANGULATED for a 3-D head (each listed once)."""
 
     @property
     def unseen(self) -> bool:
@@ -65,7 +65,7 @@ class FusedPerson:
 
     @property
     def hidden(self) -> bool:
-        return self.label == HIDDEN_LABEL or self.unseen
+        return self.label == DetectionClass.HIDDEN_PERSON or self.unseen
 
 
 @dataclass
@@ -95,13 +95,13 @@ class CameraHeads:
     """Lines of sight of camera detections and the 3-D heads where lines of two cameras meet."""
 
     def __init__(self, rig: CameraRig, max_gap_m: float) -> None:
-        self.locator, self.max_gap_m = CameraOccupantLocator(rig), max_gap_m
+        self.rays, self.max_gap_m = HeadRays(rig), max_gap_m
 
     def sight_lines(self, detections: list[PersonDetection], capture: CameraCapture) -> list[SightLine]:
         lines = []
 
         for detection in detections:
-            origin, direction = self.locator.head_ray(
+            origin, direction = self.rays.ray(
                 detection, pose=capture.measured_pose, vehicle_length_m=capture.vehicle_length_m
             )
             lines.append(SightLine(camera=detection.camera.value, origin=origin, direction=direction))
@@ -119,7 +119,7 @@ class CameraHeads:
                 first = [line for line in lines if line.camera == a]
                 second = [line for line in lines if line.camera == b]
                 solutions = [
-                    [_closest_point(p.origin, d1=p.direction, o2=q.origin, d2=q.direction) for q in second]
+                    [closest_point(p.origin, d1=p.direction, o2=q.origin, d2=q.direction) for q in second]
                     for p in first
                 ]
                 gaps = np.array([[gap for _, gap in row] for row in solutions]).reshape(len(first), len(second))
@@ -148,7 +148,7 @@ class OccupancyFusion:
         persons, regions = [], []
 
         for center, size, label, score in zip(xray.centers_m, xray.sizes_m, xray.labels, xray.scores):
-            if label not in PERSON_LABELS or score < s.person_score:
+            if DetectionClass(int(label)) not in PERSON_CLASSES or score < s.person_score:
                 continue
 
             top = center[2] + 0.5 * size[2]
@@ -157,7 +157,7 @@ class OccupancyFusion:
                 FusedPerson(
                     center_m=center,
                     size_m=size,
-                    label=int(label),
+                    label=DetectionClass(int(label)),
                     score=float(score),
                     expected_visible=bool(in_cabin and top >= belt + s.window_margin_m),
                 )
@@ -175,6 +175,11 @@ class OccupancyFusion:
         return low - s.head_margin_m, high + s.head_margin_m
 
 
+def _credit(person: FusedPerson, source: str) -> None:
+    if source not in person.seen_by:
+        person.seen_by.append(source)
+
+
 def _credit_heads(heads: list[np.ndarray], persons: list[FusedPerson], regions: list[tuple]) -> int:
     """Credit each 3-D head to the person whose head region holds it (the nearest region centre); return how
     many heads were explained."""
@@ -185,7 +190,7 @@ def _credit_heads(heads: list[np.ndarray], persons: list[FusedPerson], regions: 
 
         if holders:
             nearest = min(holders, key=lambda n: np.linalg.norm(head - 0.5 * (regions[n][0] + regions[n][1])))
-            persons[nearest].seen_by.append("3-D head")
+            _credit(persons[nearest], source=TRIANGULATED)
             explained += 1
 
     return explained
@@ -203,7 +208,7 @@ def _credit_sight_lines(lines: list[SightLine], persons: list[FusedPerson], regi
         ]
 
         if entries:
-            persons[min(entries)[1]].seen_by.append(line.camera)
+            _credit(persons[min(entries)[1]], source=line.camera)
 
 
 def entry_distance(line: SightLine, low: np.ndarray, high: np.ndarray) -> float | None:
@@ -247,7 +252,7 @@ def evaluate_occupancy(
             result.detections, detections, capture=sample.cameras, model_id=sample.metadata.vehicle_model_id
         )
         truth.append(any(o.label == DetectionClass.HIDDEN_PERSON for o in sample.objects))
-        flags["xray_class"].append(any(p.label == HIDDEN_LABEL for p in report.persons))
+        flags["xray_class"].append(any(p.label == DetectionClass.HIDDEN_PERSON for p in report.persons))
         flags["cameras"].append(any(p.unseen for p in report.persons))
         flags["combined"].append(report.alarm)
         unexplained += report.unexplained_heads

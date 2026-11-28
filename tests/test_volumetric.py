@@ -8,12 +8,21 @@ import torch
 
 from xray_detector.cameras.camera import CameraPosition, CameraRig
 from xray_detector.cameras.person_detection import PersonDetection
+from xray_detector.cli import _augmentation, build_parser
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.detection.model_prior import ModelPriorProvider
 from xray_detector.detection.reference import ReferenceScans
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.labels import DetectionClass
-from xray_detector.volumetric.dataset import CLASSES, VIEWS, VolumeAugmentation, VolumeDataset, volume_collate
+from xray_detector.volumetric.dataset import (
+    CLASSES,
+    VIEWS,
+    VolumeAugmentation,
+    VolumeDataset,
+    dropped_lines,
+    shifted_columns,
+    volume_collate,
+)
 from xray_detector.volumetric.evaluation import PassageResult, average_precision, evaluate
 from xray_detector.volumetric.geometry import GridTransform, ViewProjection, VolumeSpec, fractional_rows
 from xray_detector.volumetric.model import VolumeDetector, VolumeModelConfig
@@ -107,12 +116,19 @@ def test_augmentation_is_per_epoch_and_moves_labels_with_the_views(samples, port
 
 
 def test_targets_peak_at_object_centres():
-    centers, sizes, labels = [torch.tensor([[5.3, 4.6, 6.2]])], [torch.tensor([[0.3, 0.2, 0.1]])], [torch.tensor([2])]
+    weapon = DetectionClass.WEAPON
+    centers, sizes = [torch.tensor([[5.3, 4.6, 6.2]])], [torch.tensor([[0.3, 0.2, 0.1]])]
     target = heatmap_targets(
-        centers, sizes=sizes, labels=labels, shape=(12, 10, 12), voxel_m=0.05, classes=len(CLASSES)
+        centers,
+        sizes=sizes,
+        labels=[torch.tensor([int(weapon)])],
+        shape=(12, 10, 12),
+        voxel_m=0.05,
+        classes=len(CLASSES),
     )
-    assert target[0, 2, 5, 4, 6] == pytest.approx(1.0)
-    assert target.max() == pytest.approx(1.0) and target[0, :2].max() == 0.0
+    channel = CLASSES.index(weapon)
+    assert target[0, channel, 5, 4, 6] == pytest.approx(1.0)
+    assert target.max() == pytest.approx(1.0) and target[0, :channel].max() == 0.0
 
 
 def test_model_learns_and_decodes(samples, portal):
@@ -133,7 +149,8 @@ def test_model_learns_and_decodes(samples, portal):
 
     assert np.isfinite(losses).all() and losses[-1] < losses[0]
     detections = decode(model(batch.images, batch.grids), minimum_m=COARSE.minimum_m, voxel_m=COARSE.voxel_m)
-    assert len(detections) == 2 and detections[0].class_scores.shape == (len(CLASSES),)
+    assert len(detections) == 2 and set(detections[0].class_scores) == set(CLASSES)
+    assert set(np.unique(detections[0].labels)) <= {int(c) for c in CLASSES}
 
 
 def _perfect(result_id: int, centers: np.ndarray, labels: np.ndarray) -> PassageResult:
@@ -142,13 +159,13 @@ def _perfect(result_id: int, centers: np.ndarray, labels: np.ndarray) -> Passage
         sizes_m=np.full((len(centers), 3), 0.3),
         labels=labels,
         scores=np.ones(len(centers)),
-        class_scores=np.array([float(np.any(labels == k)) for k in range(len(CLASSES))]),
+        class_scores={c: float(np.any(labels == int(c))) for c in CLASSES},
     )
     return PassageResult(sample_id=result_id, detections=detections, true_centers_m=centers, true_labels=labels)
 
 
 def test_evaluation_of_perfect_detections():
-    weapon, person = CLASSES.index(DetectionClass.WEAPON), CLASSES.index(DetectionClass.HIDDEN_PERSON)
+    weapon, person = int(DetectionClass.WEAPON), int(DetectionClass.HIDDEN_PERSON)
     results = [
         _perfect(0, centers=np.array([[1.0, 0.2, 0.5]]), labels=np.array([weapon])),
         _perfect(1, centers=np.array([[2.0, -0.3, 0.6]]), labels=np.array([person])),
@@ -167,7 +184,8 @@ def test_a_line_of_sight_credits_only_the_first_person_it_enters():
     regions = [(far - 0.1, far + 0.1), (near - 0.1, near + 0.1)]
     assert all(entry_distance(line, low=low, high=high) is not None for low, high in regions)
     persons = [
-        FusedPerson(center_m=c, size_m=np.ones(3), label=0, score=1.0, expected_visible=True) for c in (far, near)
+        FusedPerson(center_m=c, size_m=np.ones(3), label=DetectionClass.OCCUPANT, score=1.0, expected_visible=True)
+        for c in (far, near)
     ]
     _credit_sight_lines([line], persons=persons, regions=regions)
     assert persons[1].seen_by == ["left"] and persons[0].unseen
@@ -179,9 +197,9 @@ def test_fusion_reports_a_person_the_cameras_should_see_but_do_not(samples):
     xray = Detections(
         centers_m=np.array([occupant.center_m]),
         sizes_m=np.array([occupant.size_m]),
-        labels=np.array([CLASSES.index(DetectionClass.OCCUPANT)]),
+        labels=np.array([int(DetectionClass.OCCUPANT)]),
         scores=np.array([0.9]),
-        class_scores=np.zeros(len(CLASSES)),
+        class_scores=dict.fromkeys(CLASSES, 0.0),
     )
     fusion = OccupancyFusion(CameraRig())
     model_id = sample.metadata.vehicle_model_id
@@ -211,3 +229,40 @@ def test_trainer_writes_weights_and_a_report_every_epoch(samples, portal, tmp_pa
         assert "average_precision" in report and "passage" in report
 
     assert (tmp_path / "best.pt").exists() and (tmp_path / "best_report.json").exists()
+
+
+def test_lane_error_modes_change_their_inputs_only(samples, portal):
+    plain = VolumeDataset(samples, portal=portal, volume=COARSE, augmentation=VolumeAugmentation())
+    lane = VolumeAugmentation(
+        lateral_error_sigma_m=0.05, speed_error_sigma=0.01, prior_shift_max_px=3, dropped_lines_max=2
+    )
+    errors = VolumeDataset(samples, portal=portal, volume=COARSE, augmentation=lane)
+    a, b = plain[0], errors[0]
+    # The geometry and labels come from the unchanged stream: only the projections and the signal differ.
+    assert torch.equal(a.centers, b.centers) and torch.equal(a.labels, b.labels)
+    assert not torch.equal(a.grids, b.grids)
+    assert torch.equal(plain[0].grids, a.grids) and torch.equal(errors[0].grids, b.grids)
+
+
+def test_shifted_columns_and_dropped_lines():
+    row = np.arange(10.0)[None]
+    assert shifted_columns(row, shift=2).tolist() == [[0, 0, 0, 1, 2, 3, 4, 5, 6, 7]]
+    assert shifted_columns(row, shift=-3).tolist() == [[3, 4, 5, 6, 7, 8, 9, 9, 9, 9]]
+    lost = dropped_lines(np.arange(50.0)[None], rng=np.random.default_rng(3), count_max=3)
+    repeated = np.flatnonzero(np.diff(lost[0]) == 0)
+    assert len(repeated) > 0 and np.all(np.diff(lost[0]) >= 0)
+
+
+def test_the_command_line_sets_augmentation_modes():
+    args = build_parser().parse_args(
+        ["train-volume", "--train", "d", "--augment", "dropped_lines_max=2", "shift_m=0.3,0.06,0.04"]
+    )
+    augmentation = _augmentation(VolumeAugmentation(), args=args)
+    assert augmentation.dropped_lines_max == 2 and augmentation.shift_m == (0.3, 0.06, 0.04)
+    assert augmentation.prior_dropout == VolumeAugmentation().prior_dropout
+
+    with pytest.raises(SystemExit):
+        _augmentation(
+            VolumeAugmentation(),
+            args=build_parser().parse_args(["train-volume", "--train", "d", "--augment", "blurr=1"]),
+        )

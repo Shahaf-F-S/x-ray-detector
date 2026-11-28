@@ -116,6 +116,25 @@ class ViewProjection:
     """(rows, columns) of the image."""
     lateral_offset_m: float
 
+    def pixel_box(self, points: NDArray) -> tuple[float, float, float, float] | None:
+        """(x_min, y_min, x_max, y_max) pixel-edge box of vehicle-frame points (a 3-D box's corners) in this view,
+        clipped to the image; None when no point projects into it."""
+        n_rows, n_columns = self.shape
+        columns = (points[:, 0] - self.column_origin_m) / self.column_pitch_m + 0.5
+        rows = fractional_rows(self.fan, np.column_stack([points[:, 1] + self.lateral_offset_m, points[:, 2]])) + 0.5
+        seen = np.isfinite(rows)
+
+        if not np.any(seen):
+            return None
+
+        x = np.clip(columns[seen], 0.0, n_columns)
+        y = np.clip(rows[seen], 0.0, n_rows)
+
+        if x.max() <= x.min() or y.max() <= y.min():
+            return None
+
+        return float(x.min()), float(y.min()), float(x.max()), float(y.max())
+
     def normalised(self, points: NDArray) -> NDArray[np.float32]:
         """(N, 2) grid_sample coordinates (column, row) of vehicle-frame points; OUTSIDE where they miss."""
         n_rows, n_columns = self.shape

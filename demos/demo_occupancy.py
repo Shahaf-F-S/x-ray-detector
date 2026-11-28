@@ -1,10 +1,15 @@
-"""Demo: visible-occupant cameras vs persons in the scan -> counts, matches and suspected hidden persons.
+"""Demo: the stop cameras' heads against the 3-D detector's persons -> who is seen, who should be seen but is not.
 
-Person detections in the scan come from a trained top-view detector (--weights) or, without weights,
-from the ground-truth boxes (an oracle that isolates the reconciliation logic).
+The 3-D detector places every person in the vehicle frame. The occupant cameras' person detections become lines of
+sight through the heads, and lines of two cameras that nearly meet give 3-D heads. A person counts as seen when a
+head or a line of sight falls in the upper part of their box; a person whose head is above the window line but
+whom no camera sees is reported, as is a person the X-ray classes as concealed.
+
+The X-ray persons come from a trained 3-D detector (--weights) or, without weights, from the ground truth (an
+oracle that isolates the fusion).
 
     python demos/demo_occupancy.py --ids 16 29 7 --out outputs
-    python demos/demo_occupancy.py --ids 16 --weights runs/top_r50/best.pt
+    python demos/demo_occupancy.py --ids 16 --weights runs/volume/best.pt --report runs/volume/test_report.json
 """
 
 import argparse
@@ -13,90 +18,78 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from xray_detector.cameras.occupancy import CameraOccupantLocator, OccupancyReconciler, ScanPersonLocator
+from xray_detector.cameras.camera import OCCUPANT_CAMERAS
 from xray_detector.cameras.person_detection import SimulatedPersonDetector
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.visualization import plot_cameras, plot_sample
-from xray_detector.detection.model import MultiViewDetector
-from xray_detector.detection.training import load_detector
-from xray_detector.scanner.geometry import ScanView
-from xray_detector.scanner.portal import PortalSpec
-from xray_detector.scene.assets.vehicles import build_vehicle, model_from_id
 from xray_detector.scene.labels import DetectionClass
-
-VIEW = ScanView.TRANSMISSION_TOP
-MIN_PERSON_SCORE = 0.5
+from xray_detector.volumetric.inference import GroundTruthDetector, VolumeScanDetector, project_detections
+from xray_detector.volumetric.occupancy import OccupancyFusion
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ids", type=int, nargs="+", default=[16, 29, 7])
-    parser.add_argument("--weights", help="trained top-view detector (otherwise ground-truth scan boxes)")
+    parser.add_argument("--weights", help="trained 3-D detector (default: the ground-truth oracle)")
+    parser.add_argument("--report", help="the detector's evaluate-volume report (operating thresholds)")
     parser.add_argument("--out", default="outputs")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    simulator = SampleSimulator(SimulationConfig(portal=PortalSpec().with_views(VIEW)))
+    simulator = SampleSimulator(SimulationConfig())
     device = simulator.portal.device
-    detector = MultiViewDetector({VIEW: load_detector(args.weights, device=device)}, device) if args.weights else None
-    camera_locator = CameraOccupantLocator(simulator.rig)
-    scan_locator = ScanPersonLocator(simulator.portal.spec.views[VIEW].fan)
-    reconciler = OccupancyReconciler()
+    detector = (
+        VolumeScanDetector.from_weights(args.weights, report=args.report, device=device)
+        if args.weights
+        else GroundTruthDetector()
+    )
+    fusion = OccupancyFusion(simulator.rig)
 
     for sample_id in args.ids:
         sample = simulator.simulate(sample_id)
-        # Make/model recognition gives the seat layout of the vehicle.
-        seats = build_vehicle(model_from_id(sample.metadata.vehicle_model_id)).seats
-        person_detector = SimulatedPersonDetector(np.random.default_rng(sample_id))
-        detections = {p: person_detector.detect(f) for p, f in sample.cameras.frames.items()}
-        visible, unexplained = camera_locator.locate(
-            [d for ds in detections.values() for d in ds],
-            seats,
-            sample.cameras.measured_pose,
-            sample.cameras.vehicle_length_m,
+        found = detector.detect(sample)
+        cameras = SimulatedPersonDetector(np.random.default_rng(sample_id))
+        heads = {p: cameras.detect(f) for p, f in sample.cameras.frames.items() if p in OCCUPANT_CAMERAS}
+        # Make / model recognition (verified against the scan) gives the cabin: window line and seat rows.
+        report = fusion.fuse(
+            found.decoded,
+            [d for detections in heads.values() for d in detections],
+            capture=sample.cameras,
+            model_id=sample.metadata.vehicle_model_id,
         )
-
-        if detector:
-            boxes, labels, scores = detector.predict(sample)[VIEW]
-            keep = scores >= MIN_PERSON_SCORE
-            boxes, labels, scores = boxes[keep], labels[keep], scores[keep]
-
-        else:
-            boxes, labels = sample.targets(VIEW, include_difficult=True)
-            scores = np.ones(len(labels))
-
-        scanned = scan_locator.locate(
-            boxes, labels, scores, sample.views[VIEW], sample.metadata.measured_lateral_offset_m
-        )
-        report = reconciler.reconcile(visible, scanned=scanned, unexplained_camera_detections=unexplained)
-
-        truth = {c.name: sample.count(c) for c in DetectionClass}
-        print(f"\nsample {sample_id} ({sample.metadata.vehicle_type}) ground truth: {truth}")
+        hidden = sum(o.label == DetectionClass.HIDDEN_PERSON for o in sample.objects)
         print(
-            f"  cameras: {report.visible_count} visible at {[p.seat.value for p in visible]}"
-            f" (+{unexplained} unexplained detections)"
-        )
-        print(
-            f"  scan:    {report.scan_person_count} persons, matched {len(report.matched)}, "
-            f"excess {report.excess_persons}, ALARM={report.alarm}"
+            f"\npassage {sample_id}: {sample.metadata.vehicle_model_id}; truth: {hidden} hidden person(s); "
+            f"{sum(len(d) for d in heads.values())} camera detections, {len(report.heads)} triangulated heads"
         )
 
-        for person in report.unexplained_in_scan:
+        for person in report.persons:
+            x, y, z = person.center_m
+            state = (
+                "HIDDEN (X-ray class)"
+                if person.label == DetectionClass.HIDDEN_PERSON
+                else (
+                    "UNSEEN"
+                    if person.unseen
+                    else f"seen by {', '.join(person.seen_by) or 'nobody (below the windows)'}"
+                )
+            )
             print(
-                f"    suspected hidden person at x={person.x_m:.2f} m, y={person.y_m:+.2f} m "
-                f"(scan class {person.label.name})"
+                f"  {person.label.name.lower():<14} score {person.score:.2f} at x {x:.2f} y {y:+.2f} z {z:.2f} m: {state}"
             )
 
-        plot_cameras(sample.cameras, detections, path=out / f"occupancy_cameras_{sample_id}.png")
+        print(
+            f"  -> {'OCCUPANCY ALARM' if report.alarm else 'consistent'} ({report.unexplained_heads} unexplained heads)"
+        )
+        plot_cameras(sample.cameras, detections=heads, path=out / f"occupancy_{sample_id}_cameras.png")
         plot_sample(
             sample,
-            views=[VIEW],
-            predictions={VIEW: (boxes, labels, scores)} if detector else None,
-            path=out / f"occupancy_scan_{sample_id}.png",
+            predictions=project_detections(sample, result=found, portal=simulator.portal.spec),
+            path=out / f"occupancy_{sample_id}.png",
         )
 
-    print(f"\nfigures written to {out}")
+    print(f"\nfigures in {out}")
 
 
 if __name__ == "__main__":

@@ -10,13 +10,14 @@ import pytest
 from xray_detector.cameras.camera import CameraRig, CameraRigSpec
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.detection.heavy_metal import HeavyMetalInspector, OffsetSearch
-from xray_detector.detection.model import GroundTruthDetector
 from xray_detector.detection.reference import VerificationSettings
 from xray_detector.scanner.geometry import ScanView
+from xray_detector.scene.labels import DetectionClass
 from xray_detector.system.alarms import SECURITY_ALARMS, AlarmReason, Evidence
 from xray_detector.system.codec import ArrayCodec, Compressor, Filter
 from xray_detector.system.database import InspectionDatabase, PassageRecord, edit_distance, plate_key
 from xray_detector.system.pipeline import InspectionPipeline
+from xray_detector.volumetric.inference import GroundTruthDetector
 
 VIEWS = (ScanView.TRANSMISSION_TOP, ScanView.TRANSMISSION_SIDE)
 SMALL_CAMERAS = CameraRigSpec(cameras=tuple(replace(c, resolution=(96, 60)) for c in CameraRigSpec().cameras))
@@ -169,7 +170,7 @@ def test_pipeline_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_p
             portal_spec,
             rig=CameraRig(SMALL_CAMERAS, cpu),
             rng=np.random.default_rng(0),
-            detector=GroundTruthDetector(VIEWS),
+            detector=GroundTruthDetector(),
             database=database,
             device=cpu,
             heavy_metal=heavy_metal,
@@ -183,10 +184,23 @@ def test_pipeline_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_p
     assert result.verification.model_id == sample.metadata.vehicle_model_id
     assert result.verification.verified
     assert result.lateral_offset_m == pytest.approx(sample.metadata.lateral_offset_m, abs=0.01)
-    assert len(result.detections) == sum(len(sample.targets(view, include_difficult=True)[1]) for view in VIEWS)
+    assert len(result.detections.detections) == len(sample.objects)
+    assert set(result.view_boxes) == set(VIEWS)
+    persons = sum(o.label in (DetectionClass.OCCUPANT, DetectionClass.HIDDEN_PERSON) for o in sample.objects)
+    assert result.occupancy is not None and len(result.occupancy.persons) == persons
+    assert [d.label.name for d in result.detections.detections] == [
+        o["label"] for o in stored.summary["detections"]["objects"]
+    ]
     assert stored.alarm == result.alarm
     assert stored.summary["verification"]["model_id"] == sample.metadata.vehicle_model_id
-    assert set(result.timings_s) >= {"identification", "verification", "model_checks", "record"}
+    assert set(result.timings_s) >= {
+        "identification",
+        "verification",
+        "detection",
+        "model_checks",
+        "occupancy",
+        "record",
+    }
     assert again.passage_id is None
     assert (again.alarm & SECURITY_ALARMS) == (result.alarm & SECURITY_ALARMS)
 

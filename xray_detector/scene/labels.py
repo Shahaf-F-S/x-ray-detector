@@ -26,7 +26,6 @@ THREAT_CLASSES = frozenset(
     {DetectionClass.HIDDEN_PERSON, DetectionClass.WEAPON, DetectionClass.EXPLOSIVE, DetectionClass.HEAVY_METAL}
 )
 PERSON_CLASSES = frozenset({DetectionClass.OCCUPANT, DetectionClass.HIDDEN_PERSON})
-NUM_CLASSES_WITH_BACKGROUND = len(DetectionClass) + 1
 
 
 class ObjectKind(Enum):

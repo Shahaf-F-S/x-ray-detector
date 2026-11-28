@@ -6,8 +6,7 @@ import pytest
 from xray_detector.cameras.camera import CameraRigSpec
 from xray_detector.data.generation import generate_dataset
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
-from xray_detector.data.storage import SampleStore
-from xray_detector.detection.datasets import StoredSamples
+from xray_detector.data.storage import SampleStore, StoredSamples
 from xray_detector.geometry import box
 from xray_detector.physics.attenuation import material_attenuation_table
 from xray_detector.physics.materials import Material

@@ -210,6 +210,13 @@ class VehicleSource:
     brackets or test instrumentation at the seats)."""
     excluded: tuple[str, ...] = ()
     """Included files of the deck that are not the vehicle (test barriers), as path fragments."""
+    label: str = ""
+    """Make, model and year as a camera sees the vehicle (default: the title). Variants with the same exterior
+    share it: the camera cannot tell them apart, the scan verification can."""
+
+    @property
+    def recognition_label(self) -> str:
+        return self.label or self.title
 
 
 REAL_VEHICLE_SOURCES: Final = (
@@ -409,6 +416,45 @@ REAL_VEHICLE_SOURCES: Final = (
             FittedKit(Kit.FRONT_RIGHT_SEAT, x_mm=-2160.0, y_mm=-400.0),
             FittedKit(Kit.BENCH, x_mm=-3150.0),
             FittedKit(Kit.COCKPIT, x_mm=-2160.0),
+        ),
+    ),
+    VehicleSource(
+        key="toyota_venza_lotus_lo",
+        vehicle_type="suv",
+        label="2009 Toyota Venza",
+        deck="nhtsa-venza-lightweight/VenzaLO/Venza_LO_V1c.key",
+        title="Toyota Venza, Lotus low-mass design (low option)",
+        curb_mass_kg=1503.0,
+        provenance=(
+            "Lotus Engineering for CARB (mass reduction for a 2017-2020 model-year programme); model by NCAC, "
+            "George Washington University (NHTSA), low option v1c; mass of the FE model (1459 kg + 44 kg added)"
+        ),
+        # The baseline Venza's deck frame: the same seat and cockpit positions.
+        fitted=(
+            FittedKit(Kit.FRONT_LEFT_SEAT, x_mm=-2160.0, y_mm=400.0),
+            FittedKit(Kit.FRONT_RIGHT_SEAT, x_mm=-2160.0, y_mm=-400.0),
+            FittedKit(Kit.BENCH, x_mm=-3150.0),
+            FittedKit(Kit.COCKPIT, x_mm=-2160.0),
+        ),
+    ),
+    VehicleSource(
+        key="toyota_venza_lotus_ho",
+        vehicle_type="suv",
+        label="2009 Toyota Venza",
+        deck="nhtsa-venza-lightweight/VenzaHO/Lotus_V27_baseline_mod.key",
+        title="Toyota Venza, Lotus low-mass design (high option, hybrid)",
+        curb_mass_kg=1151.0,
+        provenance=(
+            "Lotus Engineering for CARB (mass reduction for a 2017-2020 model-year programme); model by NCAC, "
+            "George Washington University (NHTSA), high option; mass of the FE model"
+        ),
+        # Lotus's own frame (front at low x, the driver at negative y): front seats on the model's simplified seat
+        # pans, the bench over its rear-seat risers.
+        fitted=(
+            FittedKit(Kit.FRONT_LEFT_SEAT, x_mm=2600.0, y_mm=-421.0),
+            FittedKit(Kit.FRONT_RIGHT_SEAT, x_mm=2600.0, y_mm=421.0),
+            FittedKit(Kit.BENCH, x_mm=3500.0),
+            FittedKit(Kit.COCKPIT, x_mm=2600.0),
         ),
     ),
 )

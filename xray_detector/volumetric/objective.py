@@ -4,6 +4,9 @@ Every labelled object is a Gaussian bump on its class's heat map at its centre v
 of its size per axis (at least SIGMA_MIN_VOXELS), so a person and a pistol both get a peak of their own
 scale. The centre voxel also carries the regression targets: the centre's offset within the voxel and the
 logarithm of the box size.
+
+Labels are `DetectionClass` values everywhere, in the targets and in the decoded detections; only this module
+maps them to heat-map channels (channel k is `CLASSES[k]`).
 """
 
 from dataclasses import dataclass
@@ -12,6 +15,9 @@ from typing import Final
 import numpy as np
 import torch
 import torch.nn.functional as F
+
+from xray_detector.scene.labels import DetectionClass
+from xray_detector.volumetric.dataset import CLASSES
 
 SIGMA_MIN_VOXELS: Final = 0.8
 SIGMA_PER_SIZE: Final = 1.0 / 6.0
@@ -23,6 +29,8 @@ OFFSET_WEIGHT, SIZE_WEIGHT = 1.0, 0.2
 PEAK_KERNEL: Final = 3
 MAX_DETECTIONS: Final = 60
 MIN_SCORE: Final = 0.02
+CHANNEL_OF: Final = {int(c): k for k, c in enumerate(CLASSES)}
+"""Heat-map channel of each class value."""
 
 
 def heatmap_targets(
@@ -49,7 +57,8 @@ def heatmap_targets(
             bump = weights[0][:, None, None] * weights[1][None, :, None] * weights[2][None, None, :]
             index = center.long().clamp(min=torch.zeros_like(low), max=torch.tensor(shape, device=device) - 1)
             bump = bump / bump[tuple(index - low)].clamp(min=PROBABILITY_EPSILON)
-            region = target[b, label, low[0] : high[0], low[1] : high[1], low[2] : high[2]]
+            channel = CHANNEL_OF[int(label)]
+            region = target[b, channel, low[0] : high[0], low[1] : high[1], low[2] : high[2]]
             region.copy_(torch.maximum(region, bump.clamp(max=1.0)))
 
     return target
@@ -118,9 +127,9 @@ class Detections:
     centers_m: np.ndarray
     sizes_m: np.ndarray
     labels: np.ndarray
-    """Indices into dataset.CLASSES."""
+    """`DetectionClass` value of every detection."""
     scores: np.ndarray
-    class_scores: np.ndarray
+    class_scores: dict[DetectionClass, float]
     """Passage-level score per class: the highest centre probability anywhere."""
 
 
@@ -138,7 +147,7 @@ def decode(
     for b in range(batch):
         keep = scores[b] >= MIN_SCORE
         index = flat[b][keep]
-        label = index // (shape[0] * shape[1] * shape[2])
+        channel = index // (shape[0] * shape[1] * shape[2])
         voxel = index % (shape[0] * shape[1] * shape[2])
         i, j, k = voxel // (shape[1] * shape[2]), (voxel // shape[2]) % shape[1], voxel % shape[2]
         grid = torch.stack([i, j, k], dim=1).float() + 0.5
@@ -148,9 +157,9 @@ def decode(
             Detections(
                 centers_m=(centers * voxel_m).cpu().numpy() + np.asarray(minimum_m),
                 sizes_m=sizes.cpu().numpy(),
-                labels=label.cpu().numpy(),
+                labels=np.array([int(c) for c in CLASSES], dtype=np.int64)[channel.cpu().numpy()],
                 scores=scores[b][keep].cpu().numpy(),
-                class_scores=probability[b].reshape(classes, -1).amax(dim=1).cpu().numpy(),
+                class_scores=dict(zip(CLASSES, probability[b].reshape(classes, -1).amax(dim=1).tolist(), strict=True)),
             )
         )
 

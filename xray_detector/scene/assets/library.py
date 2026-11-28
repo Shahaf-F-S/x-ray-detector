@@ -70,6 +70,16 @@ class AssetLibrary:
 
     split: AssetSplit = AssetSplit.TRAIN
     catalog: AssetCatalog = field(default_factory=AssetCatalog)
+    bodies: tuple[int, ...] = ()
+    """Body variants people are drawn from (empty: the split's own bodies)."""
+
+    def _body_variant(self, family: str, rng: np.random.Generator) -> int:
+        """A body variant: one of `bodies` when given, otherwise one of the split's."""
+
+        if self.bodies:
+            return int(self.bodies[int(rng.integers(len(self.bodies)))])
+
+        return self.catalog.sample_variant(family, split=self.split, rng=rng)
 
     def vehicle_model(self, vehicle_type: VehicleType, rng: np.random.Generator) -> VehicleModel:
         variant = self.catalog.sample_variant(_vehicle_family(vehicle_type), split=self.split, rng=rng)
@@ -91,7 +101,7 @@ class AssetLibrary:
         """An anatomical body of this split; `child` restricts to children (True) or adults (False)."""
 
         for _ in range(attempts):
-            body = anatomical_body(self.catalog.sample_variant(ANATOMY_FAMILY, split=self.split, rng=rng))
+            body = anatomical_body(self._body_variant(ANATOMY_FAMILY, rng))
 
             if child is None or body.is_child == child:
                 return body
@@ -100,13 +110,13 @@ class AssetLibrary:
 
     def body_shape(self, rng: np.random.Generator, child: bool | None = None, attempts: int = 50) -> BodyShape:
         """A body of this split; `child` restricts to children (True) or adults (False)."""
-        shape = sample_body_shape(self.catalog.sample_variant(HUMAN_FAMILY, split=self.split, rng=rng))
+        shape = sample_body_shape(self._body_variant(HUMAN_FAMILY, rng))
 
         for _ in range(attempts):
             if child is None or shape.is_child == child:
                 return shape
 
-            shape = sample_body_shape(self.catalog.sample_variant(HUMAN_FAMILY, split=self.split, rng=rng))
+            shape = sample_body_shape(self._body_variant(HUMAN_FAMILY, rng))
 
         return shape
 

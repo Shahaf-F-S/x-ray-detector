@@ -9,24 +9,23 @@ Training data and the lane compute the prior the same way, with nothing a deploy
 reference nearest to the lateral-position sensor reading (1 cm library), registered along and across the vehicle.
 """
 
-from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
 
 import numpy as np
-import torch
 from numpy.typing import NDArray
 from scipy import ndimage
 
 from xray_detector.data.sample import ModelPrior, ScanSample, ViewImage
+from xray_detector.data.storage import SampleSource
 from xray_detector.detection.empty_space import CavityGrid, EmptySpaceInspector
 from xray_detector.detection.reference import ReferenceScans
 from xray_detector.detection.registration import Registration
 from xray_detector.scanner.geometry import ColumnGrid, FanGeometry, Modality, ScanView
-from xray_detector.scanner.portal import PortalSpec
 
 LIBRARY_STEP_M = 0.01
 """Lateral spacing of the stored reference library."""
+UNRECOGNIZED_STREAM = 0x554E52
+"""Random stream that decides which passages count as unrecognized (independent of the scene's draws)."""
 CAVITY_VOXEL_M = 0.01
 CAVITY_CLOSING_PX = 2
 """Closing of the projected cavity mask (voxel projections leave pinholes between neighbouring rays)."""
@@ -47,6 +46,20 @@ def cavity_mask(model_id: str, image: ViewImage, fan: FanGeometry, lateral_offse
     return ndimage.binary_closing(mask, iterations=CAVITY_CLOSING_PX) | mask
 
 
+def recognized(sample_id: int, unrecognized_share: float, seed: int = 0) -> bool:
+    """Whether the lane recognises the vehicle model of a passage when `unrecognized_share` of the vehicles are
+    not recognized (a model missing from the library, or not verified against the scan). Deterministic per
+    passage and seed, and a larger share only adds passages to the unrecognized ones."""
+
+    if unrecognized_share <= 0.0:
+        return True
+
+    if unrecognized_share >= 1.0:
+        return False
+
+    return bool(np.random.default_rng((seed, UNRECOGNIZED_STREAM, sample_id)).random() >= unrecognized_share)
+
+
 class ModelPriorProvider:
     """Computes the model priors of a sample's transmission views."""
 
@@ -55,12 +68,21 @@ class ModelPriorProvider:
         references: ReferenceScans,
         registration: Registration = Registration(),
         library_step_m: float = LIBRARY_STEP_M,
+        unrecognized_share: float = 0.0,
+        seed: int = 0,
     ) -> None:
+        """`unrecognized_share` of the passages (chosen by `recognized` with `seed`) get no prior from `attach`,
+        as for vehicles the lane does not recognise."""
         self.references, self.registration, self.library_step_m = references, registration, library_step_m
+        self.unrecognized_share, self.seed = unrecognized_share, seed
 
     def attach(self, sample: ScanSample) -> ScanSample:
-        """The sample with the priors of its true vehicle model (training data: identification is verified
-        against the scan, so the true model is what the lane uses)."""
+        """The sample with the priors of its true vehicle model (identification is verified against the scan,
+        so the true model is what the lane uses), or without priors when the passage counts as unrecognized."""
+
+        if not recognized(sample.metadata.sample_id, unrecognized_share=self.unrecognized_share, seed=self.seed):
+            return replace(sample, priors=None)
+
         return replace(sample, priors=self.priors(sample, model_id=sample.metadata.vehicle_model_id))
 
     def priors(self, sample: ScanSample, model_id: str) -> dict[ScanView, ModelPrior]:
@@ -81,25 +103,20 @@ class ModelPriorProvider:
         )
 
 
-class ModelPriorSamples:
-    """A sample source whose samples carry the priors of their true model (computed when indexed).
+class UnrecognizedSamples:
+    """A sample source in which a share of the vehicles is not recognized: those passages lose their model prior,
+    as on a lane that cannot identify every vehicle (`recognized` picks them)."""
 
-    Each process (e.g. every DataLoader worker) builds its own reference library lazily.
-    """
-
-    def __init__(self, source: Sequence[ScanSample], portal_spec: PortalSpec, device: str | None = None) -> None:
-        self.source, self.portal_spec, self.device = source, portal_spec, device
-        self._provider: ModelPriorProvider | None = None
+    def __init__(self, source: SampleSource, unrecognized_share: float, seed: int = 0) -> None:
+        self.source, self.unrecognized_share, self.seed = source, unrecognized_share, seed
 
     def __len__(self) -> int:
         return len(self.source)
 
     def __getitem__(self, index: int) -> ScanSample:
-        if self._provider is None:
-            references = ReferenceScans(self.portal_spec, torch.device(self.device) if self.device else None)
-            self._provider = ModelPriorProvider(references)
+        sample = self.source[index]
 
-        return self._provider.attach(self.source[index])
+        if recognized(sample.metadata.sample_id, unrecognized_share=self.unrecognized_share, seed=self.seed):
+            return sample
 
-    def __getstate__(self) -> dict[str, Any]:
-        return {**self.__dict__, "_provider": None}
+        return replace(sample, priors=None)

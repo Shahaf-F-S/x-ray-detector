@@ -4,10 +4,26 @@ import re
 
 import numpy as np
 import pytest
+import torch
 
 from xray_detector.cameras.camera import CameraCapture, CameraFrame, CameraPosition, ObjectVisibility, StopPose
+from xray_detector.cameras.identifier_evaluation import evaluate_identifier
+from xray_detector.cameras.identifier_training import FrameDataset, classifier_network
 from xray_detector.cameras.plate_reading import SimulatedPlateReader, SimulatedPlateReaderSpec
-from xray_detector.cameras.vehicle_identification import SimulatedIdentifierSpec, SimulatedVehicleIdentifier
+from xray_detector.cameras.vehicle_identification import (
+    CLASSIFIER_MODEL_IDS,
+    CLASSIFIER_WEIGHTS,
+    IdentifierKind,
+    ImageVehicleIdentifier,
+    SimulatedIdentifierSpec,
+    SimulatedVehicleIdentifier,
+    ZeroShotVehicleIdentifier,
+    classifier_input,
+    letterboxed_input,
+    make_identifier,
+)
+from xray_detector.cameras.vehicle_labels import models_by_label, open_vocabulary, read_vocabulary, vehicle_label
+from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES
 from xray_detector.physics.materials import Material
 from xray_detector.scanner.geometry import FanGeometry
 from xray_detector.scene.assets.plates import PLATE_LETTERS, front_plate, random_plate_text
@@ -85,3 +101,123 @@ def test_chords_through_a_rectangle():
     )
     assert chords[0] == pytest.approx(1.0)
     assert chords[1] == pytest.approx(0.0)
+
+
+def test_the_classifier_sees_the_frame_at_its_input_size():
+    grey = np.full((300, 480), 128, dtype=np.uint8)
+    colour = np.zeros((720, 1280, 3), dtype=np.uint8)
+    assert classifier_input(grey).shape == classifier_input(colour).shape == (1, 3, 224, 224)
+    assert torch.allclose(classifier_input(grey)[0, 0], classifier_input(grey)[0, 0, 0, 0])
+
+
+CAMRY, VENZA, VENZA_LOTUS = (
+    "real_sedan/toyota_camry_2012",
+    "real_suv/toyota_venza_2009",
+    "real_suv/toyota_venza_lotus_lo",
+)
+
+
+def _front_capture(truth: str = "") -> CameraCapture:
+    frame = CameraFrame(CameraPosition.FRONT, image=np.full((30, 48), 90, dtype=np.uint8))
+    pose = StopPose(front_x_m=-0.3, lateral_offset_m=0.0)
+    return CameraCapture(
+        true_pose=pose,
+        measured_pose=pose,
+        vehicle_length_m=4.5,
+        frames={CameraPosition.FRONT: frame},
+        true_model_id=truth,
+    )
+
+
+class _Encoder:
+    """One embedding axis per vehicle name: texts point at their name's axis, the image at `target`'s."""
+
+    input_size, mean, std = 32, (0.5, 0.5, 0.5), (0.25, 0.25, 0.25)
+
+    def __init__(self, names: list[str], target: str) -> None:
+        self.names, self.target = names, target
+
+    def _axis(self, name: str) -> torch.Tensor:
+        return torch.nn.functional.one_hot(torch.tensor(self.names.index(name)), len(self.names)).float()
+
+    def encode_texts(self, texts):
+        return torch.stack(
+            [self._axis(next(n for n in sorted(self.names, key=len, reverse=True) if n in t)) for t in texts]
+        )
+
+    def encode_images(self, images):
+        assert images.shape == (1, 3, self.input_size, self.input_size)
+        return self._axis(self.target)[None]
+
+
+def test_every_library_model_has_one_label_shared_by_lookalikes():
+    assert vehicle_label(CAMRY) == "2012 Toyota Camry"
+    assert vehicle_label(VENZA) == vehicle_label(VENZA_LOTUS) == "2009 Toyota Venza"
+    assert models_by_label([CAMRY, VENZA, VENZA_LOTUS]) == {
+        "2012 Toyota Camry": [CAMRY],
+        "2009 Toyota Venza": [VENZA, VENZA_LOTUS],
+    }
+    assert all(source.recognition_label for source in REAL_VEHICLE_SOURCES)
+    assert open_vocabulary(["2012 Toyota Camry"], names=["Toyota Camry", "Honda Civic", "Honda Civic"]) == [
+        "Honda Civic"
+    ]
+    assert "Tesla Model 3" in read_vocabulary()
+
+
+@pytest.mark.parametrize(
+    ("target", "model", "label"),
+    [("2009 Toyota Venza", VENZA, "2009 Toyota Venza"), ("Honda Civic", None, "Honda Civic")],
+)
+def test_the_zero_shot_identifier_names_library_and_other_vehicles(target, model, label):
+    names = ["2012 Toyota Camry", "2009 Toyota Venza", "Honda Civic"]
+    identifier = ZeroShotVehicleIdentifier(
+        [CAMRY, VENZA, VENZA_LOTUS],
+        vocabulary=["Honda Civic"],
+        encoder=_Encoder(names, target=target),
+        device=torch.device("cpu"),
+    )
+    result = identifier.identify(_front_capture())
+    assert result.model_id == model and result.label == label
+    assert {c[0] for c in result.candidates} <= {CAMRY, VENZA, VENZA_LOTUS} and len(result.candidates) == 3
+
+    if model:  # Look-alike models share the label's score; the scan verification tells them apart.
+        assert result.candidates[0][1] == result.candidates[1][1] and {c[0] for c in result.candidates[:2]} == {
+            VENZA,
+            VENZA_LOTUS,
+        }
+
+
+def test_letterboxing_keeps_the_whole_frame():
+    frame = np.zeros((30, 60), dtype=np.uint8)
+    frame[:, :] = 255
+    image = letterboxed_input(frame, size=60, mean=(0.0, 0.0, 0.0), std=(1.0, 1.0, 1.0))
+    assert image.shape == (1, 3, 60, 60)
+    assert float(image[0, 0, 30, 1]) > 0.9 and float(image[0, 0, 2, 30]) < 0.1  # Image in the middle, black bands.
+
+
+def test_the_classifier_reloads_from_its_run_and_names_with_the_labels(tmp_path):
+    torch.manual_seed(0)
+    torch.save(classifier_network(2, pretrained=False).state_dict(), tmp_path / CLASSIFIER_WEIGHTS)
+    (tmp_path / CLASSIFIER_MODEL_IDS).write_text(f"{CAMRY}\n{VENZA}\n", encoding="utf-8")
+    result = ImageVehicleIdentifier.from_run(tmp_path, device=torch.device("cpu")).identify(_front_capture())
+    assert result.model_id in (CAMRY, VENZA) and result.label == vehicle_label(result.model_id)
+    dataset = FrameDataset(np.full((2, 30, 48), 100, dtype=np.uint8), classes=np.array([0, 1]), augment=True)
+    image, cls = dataset[1]
+    assert image.shape == (3, 224, 224) and cls == 1
+
+
+def test_identifiers_are_compared_on_the_same_terms(rng):
+    sedan, suv = "vehicle_sedan/004", "vehicle_suv/007"  # The tests have no converted vehicles.
+    report = evaluate_identifier(
+        "simulated",
+        build=lambda: SimulatedVehicleIdentifier(rng),
+        captures=[_front_capture(sedan), _front_capture(suv)],
+    )
+    assert report.passages == 2 and 0.0 <= report.top1 <= report.topk <= 1.0
+    assert report.parameters_m == 0.0 and report.ms_per_frame >= 0.0
+    assert set(report.per_label_top1) == {vehicle_label(sedan), vehicle_label(suv)}
+    result = SimulatedVehicleIdentifier(rng).identify(_front_capture(sedan))
+    assert result.label == vehicle_label(result.model_id)
+
+    with pytest.raises(ValueError, match="train-identifier"):
+        make_identifier(IdentifierKind.CLASSIFIER, rng=rng)

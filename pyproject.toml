@@ -25,6 +25,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 alpr = ["fast-alpr[onnx]"]  # existing ALPR model for FastAlprPlateReader; its ONNX weights download on first use
+openclip = ["open_clip_torch>=2.24"]  # zero-shot vehicle identifier; its weights download from Hugging Face on first use
 
 [project.scripts]
 xray-detector = "xray_detector.cli:main"

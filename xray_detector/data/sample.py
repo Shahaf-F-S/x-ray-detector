@@ -17,8 +17,15 @@ from xray_detector.scene.labels import THREAT_CLASSES, DetectionClass, ObjectKin
 
 LOW_ENERGY, HIGH_ENERGY = 0, 1
 """Channel indices of transmission images."""
+LIVE_SPLIT: Final = "live"
+"""Split name of passages captured on a live lane (`realtime`): no ground truth, unknown vehicle options."""
 MIN_VISIBILITY: Final = {Modality.TRANSMISSION: 0.03, Modality.BACKSCATTER: 0.15}
 """Below this visibility an object is 'difficult': excluded from training targets and from AP."""
+
+
+ViewBoxes = tuple[NDArray[np.float32], NDArray[np.int64], NDArray[np.float32]]
+"""Boxes in one view: (boxes (N, 4) in pixel-edge coordinates, labels (N,) as `DetectionClass` values, scores (N,)).
+Labels and predictions are drawn with it, and the physics checks take the detected persons' boxes in it."""
 
 
 @dataclass(frozen=True, slots=True)

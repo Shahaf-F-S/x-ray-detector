@@ -115,14 +115,19 @@ class VehicleVerifier:
     ) -> None:
         self.references, self.settings, self.view, self.registration = references, settings, view, registration
 
+    def registered_reference(self, sample: ScanSample, model_id: str) -> NDArray[np.float32]:
+        """The model's empty-vehicle reference of the verification view, at the passage's measured lateral offset
+        and registered to its scan: what the scan is compared with."""
+        reference = self.references.image(
+            model_id, view=self.view, lateral_offset_m=sample.metadata.measured_lateral_offset_m
+        )
+        return self.registration(reference, sample.views[self.view].data) if self.registration else reference
+
     def mismatch(self, sample: ScanSample, model_id: str) -> float:
         """Robust structural difference between the scan and a model's reference (cargo affects few pixels)."""
         s = self.settings
         scan = sample.views[self.view].data
-        reference = self.references.image(
-            model_id, view=self.view, lateral_offset_m=sample.metadata.measured_lateral_offset_m
-        )
-        reference = self.registration(reference, scan) if self.registration else reference
+        reference = self.registered_reference(sample, model_id=model_id)
         scan = scan[HIGH_ENERGY, :: s.stride_px, :: s.stride_px]
         reference = reference[HIGH_ENERGY, :: s.stride_px, :: s.stride_px]
         vehicle = (scan > s.vehicle_attenuation) | (reference > s.vehicle_attenuation)

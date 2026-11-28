@@ -1,18 +1,3 @@
-"""CNN threat detection: input encoding, datasets, models, training and evaluation."""
-
-from xray_detector.detection.datasets import SimulatedSamples, StoredSamples, ViewDetectionDataset
-from xray_detector.detection.model import Architecture, DetectorConfig, MultiViewDetector, build_detector
-from xray_detector.detection.training import Trainer, TrainingConfig, load_detector
-
-__all__ = [
-    "SimulatedSamples",
-    "StoredSamples",
-    "ViewDetectionDataset",
-    "Architecture",
-    "DetectorConfig",
-    "MultiViewDetector",
-    "build_detector",
-    "Trainer",
-    "TrainingConfig",
-    "load_detector",
-]
+"""Model-aware analysis of a passage: the view encoding the detector takes, empty-vehicle references and model
+verification, registration, model priors (reference residual and normally empty volumes), dual-energy material
+analysis, the heavy-metal and empty-space checks with their held-out evaluation, and material separability."""

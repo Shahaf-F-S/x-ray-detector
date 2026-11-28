@@ -1,19 +1,18 @@
 """Vehicle-to-reference variation and the model-prior network inputs."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
 
-from xray_detector.data.generation import SimulatedSamples
-from xray_detector.data.sample import HIGH_ENERGY, ViewImage
+from xray_detector.cli import build_parser
+from xray_detector.data.sample import HIGH_ENERGY
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.storage import SampleStore
-from xray_detector.detection.datasets import ViewDetectionDataset, detection_collate
-from xray_detector.detection.encoding import NO_DIFFERENCE, AugmentationSpec, EncodingSpec, augment, encode_view
-from xray_detector.detection.model import Architecture, DetectorConfig, build_detector, encoding_for, input_channels
-from xray_detector.detection.model_prior import ModelPriorProvider, ModelPriorSamples, cavity_mask
+from xray_detector.detection.encoding import NO_DIFFERENCE, EncodingSpec, encode_view
+from xray_detector.detection.model_prior import ModelPriorProvider, UnrecognizedSamples, cavity_mask, recognized
 from xray_detector.detection.reference import ReferenceScans
-from xray_detector.detection.training import load_detector
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.labels import ObjectKind
@@ -21,7 +20,6 @@ from xray_detector.scene.randomizer import RandomizationConfig, SceneRandomizer
 from xray_detector.scene.variation import VariationSpec, vary
 
 VIEW = ScanView.TRANSMISSION_TOP
-SMALL_DETECTOR = dict(architecture=Architecture.FASTER_RCNN_MOBILENET_V3_FPN, min_size=128, max_size=320)
 
 
 @pytest.fixture(scope="module")
@@ -103,29 +101,36 @@ def test_prior_encoding_adds_two_channels_and_marks_absent_priors(sample):
     assert with_prior[4].float().mean() > 0.0
 
 
-def test_augmentation_transforms_scan_and_prior_alike(sample):
-    image: ViewImage = sample.views[VIEW]
-    boxes = np.array([[10.0, 5.0, 40.0, 20.0]], np.float32)
-    spec = AugmentationSpec(lateral_flip_probability=1.0, prior_dropout=0.0)
-    data, _, prior = augment(image, boxes=boxes, rng=np.random.default_rng(0), spec=spec, prior=sample.priors[VIEW])
-    assert prior.reference.shape == data.shape
-    assert prior.cavities.shape == data.shape[1:]
+def test_recognition_is_deterministic_and_grows_with_the_share():
+    ids = range(2000)
+    half = {i for i in ids if not recognized(i, unrecognized_share=0.5, seed=3)}
+    third = {i for i in ids if not recognized(i, unrecognized_share=0.3, seed=3)}
+    assert third <= half and abs(len(half) / len(ids) - 0.5) < 0.05 and abs(len(third) / len(ids) - 0.3) < 0.05
+    assert half == {i for i in ids if not recognized(i, unrecognized_share=0.5, seed=3)}
+    assert all(recognized(i, unrecognized_share=0.0) for i in ids)
+    assert not any(recognized(i, unrecognized_share=1.0) for i in ids)
 
 
-def test_prior_aware_detector_trains_and_reloads(portal_spec, tmp_path):
-    config = SimulationConfig(portal=portal_spec.with_views(VIEW), cameras=None)
-    source = ModelPriorSamples(
-        SimulatedSamples(config, length=2, device="cpu"), portal_spec=config.portal, device="cpu"
+def test_unrecognized_vehicles_get_no_prior(sample, provider):
+    assert ModelPriorProvider(provider.references, unrecognized_share=1.0).attach(sample).priors is None
+    assert ModelPriorProvider(provider.references, unrecognized_share=0.0).attach(sample).priors
+
+    passages = [replace(sample, metadata=replace(sample.metadata, sample_id=i)) for i in range(400)]
+    withheld = sum(s.priors is None for s in UnrecognizedSamples(passages, unrecognized_share=0.5, seed=1))
+    assert 150 < withheld < 250
+    assert all(s.priors for s in UnrecognizedSamples(passages, unrecognized_share=0.0))
+
+
+def test_the_commands_take_the_unrecognized_share():
+    parser = build_parser()
+    assert parser.parse_args(["train-volume", "--train", "d", "--prior-dropout", "0.5"]).prior_dropout == 0.5
+    assert (
+        parser.parse_args(["evaluate-volume", "--weights", "w", "--data", "d", "--unrecognized", "1"]).unrecognized
+        == 1.0
     )
-    encoding = EncodingSpec(model_prior=True)
-    dataset = ViewDetectionDataset(source, VIEW, encoding=encoding, augmentation=AugmentationSpec())
-    images, targets, _ = detection_collate([dataset[0], dataset[1]])
-    model = build_detector(DetectorConfig(in_channels=encoding.channels, **SMALL_DETECTOR))
-    loss = sum(model(images, targets).values())
-    loss.backward()
-    assert torch.isfinite(loss)
-
-    torch.save(model.state_dict(), tmp_path / "prior.pt")
-    loaded = load_detector(tmp_path / "prior.pt", config=DetectorConfig(**SMALL_DETECTOR))
-    assert input_channels(loaded) == 5
-    assert encoding_for(loaded).model_prior
+    assert (
+        parser.parse_args(
+            ["generate", "--out", "o", "--count", "1", "--model-prior", "--unrecognized", "0.3"]
+        ).unrecognized
+        == 0.3
+    )

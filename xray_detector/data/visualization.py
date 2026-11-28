@@ -20,7 +20,7 @@ from matplotlib.patches import Rectangle  # noqa: E402
 from numpy.typing import NDArray  # noqa: E402
 
 from xray_detector.cameras.camera import CameraCapture  # noqa: E402
-from xray_detector.data.sample import HIGH_ENERGY, LOW_ENERGY, ScanSample, ViewImage  # noqa: E402
+from xray_detector.data.sample import HIGH_ENERGY, LOW_ENERGY, ScanSample, ViewBoxes, ViewImage  # noqa: E402
 from xray_detector.scanner.geometry import Modality, ScanView  # noqa: E402
 from xray_detector.scene.labels import DetectionClass  # noqa: E402
 
@@ -52,7 +52,7 @@ VIEW_HEIGHT_M: Final = {
 FINDING_COLOR: Final = "#fb923c"
 """Physics-based findings (heavy metal, filled cavities), drawn dotted with their description."""
 
-Predictions = Mapping[ScanView, tuple[NDArray, NDArray, NDArray]]
+Predictions = Mapping[ScanView, ViewBoxes]
 Findings = Mapping[ScanView, Sequence[tuple[tuple[float, float, float, float], str]]]
 """Per view: (pixel box, text) of findings that are not detector classes."""
 

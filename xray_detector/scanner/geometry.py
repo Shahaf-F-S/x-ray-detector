@@ -29,14 +29,6 @@ class Modality(Enum):
     BACKSCATTER = "backscatter"
 
 
-class Direction(Enum):
-    """Side of the vehicle on which the X-ray source stands."""
-
-    LEFT = "left"
-    RIGHT = "right"
-    TOP = "top"
-
-
 class ScanView(Enum):
     TRANSMISSION_SIDE = "transmission_side"
     TRANSMISSION_TOP = "transmission_top"

@@ -12,7 +12,7 @@ import math
 from dataclasses import asdict
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import numpy as np
 
@@ -250,9 +250,55 @@ class SampleStore:
         np.savez_compressed(stem.with_suffix(".npz"), **sample_arrays(sample))
         stem.with_suffix(".json").write_text(json.dumps(sample_record(sample)), encoding="utf-8")
 
+    def read_record(self, sample_id: int) -> dict[str, Any]:
+        """A sample's annotations and metadata without its images (fast: for summaries and searches)."""
+        return json.loads((self.samples_dir / f"{sample_id:06d}.json").read_text(encoding="utf-8"))
+
+    def read_cameras(self, sample_id: int) -> CameraCapture | None:
+        """A sample's stop-camera capture without its scan (fast: for the vehicle identifiers)."""
+        stem = self.samples_dir / f"{sample_id:06d}"
+        record = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
+
+        if not record.get("cameras"):
+            return None
+
+        with np.load(stem.with_suffix(".npz")) as arrays:
+            images = {CameraPosition(k.split("/", 1)[1]): arrays[k] for k in arrays.files if k.startswith("camera/")}
+
+        return _cameras_from_json(record["cameras"], images=images)
+
     def read(self, sample_id: int) -> ScanSample:
         stem = self.samples_dir / f"{sample_id:06d}"
         record = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
 
         with np.load(stem.with_suffix(".npz")) as arrays:
             return sample_from_record(record, {k: arrays[k] for k in arrays.files})
+
+
+class SampleSource(Protocol):
+    """Indexed passages: a stored dataset (`StoredSamples`), a simulation (`data.generation.SimulatedSamples`) or
+    any sequence of `ScanSample`."""
+
+    def __len__(self) -> int: ...
+
+    def __getitem__(self, index: int) -> ScanSample: ...
+
+
+class StoredSamples:
+    """The samples of a generated dataset folder, by position in id order."""
+
+    def __init__(self, root: str | Path, limit: int | None = None) -> None:
+        """`limit` keeps the first samples by id, e.g. to train on a growing share of one dataset."""
+        self.store = SampleStore(root)
+        ids = self.store.sample_ids()
+
+        if limit is not None and limit > len(ids):
+            raise ValueError(f"{root} holds {len(ids)} samples, fewer than the {limit} asked for")
+
+        self.ids = ids[:limit]
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def __getitem__(self, index: int) -> ScanSample:
+        return self.store.read(self.ids[index])

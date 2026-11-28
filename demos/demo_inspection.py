@@ -1,20 +1,21 @@
 """Demo: the lane pipeline end to end, and the inspection record.
 
-Three kinds of passage are simulated: benign traffic, contraband in a normally empty space of the vehicle
-(door, roof liner, dashboard, bumper, engine bay; half of it inside lead), and a hidden person. Each passage
-goes through ALPR, make / model recognition, scan-based model verification, the scan detector, the heavy-
-metal and empty-space checks and the occupancy reconciliation. Alarms and the complete inputs are recorded in
-a compressed SQLite database, which is then searched by plate (tolerating a misread) and one passage is
-re-analysed from its record.
+Three kinds of passage are simulated: benign traffic, contraband in a normally empty space of the vehicle (door,
+roof liner, dashboard, bumper, engine bay; half of it inside lead), and a hidden person. Each passage goes
+through plate reading, make / model recognition, scan-based model verification, the 3-D detector (with the
+verified model's prior), the heavy-metal and empty-space checks and the occupancy fusion with the stop cameras.
+Alarms and the complete inputs are recorded in a compressed SQLite database, which is then searched by plate
+(tolerating a misread) and one passage is re-analysed from its record.
 
-The scan detector is the ground-truth oracle unless trained weights are given (--weights VIEW=PATH).
+The detector is the ground-truth oracle unless trained weights are given, which isolates the rest of the lane.
 
     python demos/demo_inspection.py --out outputs
-    python demos/demo_inspection.py --weights transmission_top=runs/top_r50/best.pt
+    python demos/demo_inspection.py --weights runs/volume/best.pt --report runs/volume/test_report.json
 """
 
 import argparse
 from pathlib import Path
+from typing import Final
 
 import numpy as np
 import torch
@@ -22,9 +23,6 @@ import torch
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.visualization import plot_sample
 from xray_detector.detection.empty_space import NORMALLY_EMPTY
-from xray_detector.detection.model import GroundTruthDetector, MultiViewDetector
-from xray_detector.detection.training import load_detector
-from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.labels import DetectionClass, ZoneKind
@@ -32,10 +30,11 @@ from xray_detector.scene.randomizer import RandomizationConfig, ShieldingRates, 
 from xray_detector.system.alarms import SECURITY_ALARMS
 from xray_detector.system.database import InspectionDatabase
 from xray_detector.system.pipeline import InspectionPipeline, InspectionResult
+from xray_detector.volumetric.inference import GroundTruthDetector, PassageDetector, VolumeScanDetector
 
-VIEWS = (ScanView.TRANSMISSION_TOP, ScanView.TRANSMISSION_SIDE)
-SEED = 11
-SCENARIOS = {
+SEED: Final = 11
+LITRES_PER_M3: Final = 1e3
+SCENARIOS: Final = {
     "benign": (
         RandomizationConfig(
             threats=ThreatRates(hidden_person=0.0, weapon=0.0, explosive=0.0),
@@ -79,9 +78,12 @@ def describe(result: InspectionResult) -> None:
         f", evidence: {[e.name for e in result.evidence] or 'none'}"
     )
 
+    if result.detections is not None:
+        print("  " + result.detections.summary().replace("\n", "\n  "))
+
     for cavity in result.filled_cavities:
         print(
-            f"    filled {cavity.zone}: {cavity.material.value}, {cavity.volume_m3 * 1e3:.2f} L at "
+            f"    filled {cavity.zone}: {cavity.material.value}, {cavity.volume_m3 * LITRES_PER_M3:.2f} L at "
             f"x={cavity.center_m[0]:.2f} y={cavity.center_m[1]:+.2f} z={cavity.center_m[2]:.2f} m"
             f"{' - POSSIBLE LEAD COVER' if cavity.possible_lead_cover else ''}"
         )
@@ -90,7 +92,11 @@ def describe(result: InspectionResult) -> None:
         print(f"    heavy metal ({finding.kind.value}) in {finding.view.value} at x={finding.x_m:.2f} m")
 
     if result.occupancy:
-        print(f"    occupancy: {result.occupancy.visible_count} visible, {result.occupancy.scan_person_count} in scan")
+        unseen = sum(p.unseen for p in result.occupancy.persons)
+        print(
+            f"    occupancy: {len(result.occupancy.persons)} persons in the scan, {len(result.occupancy.heads)} heads "
+            f"seen by the cameras, {unseen} unseen"
+        )
 
     if result.blind_cavities:
         print(f"    not inspectable: {sorted(result.blind_cavities)}")
@@ -98,26 +104,25 @@ def describe(result: InspectionResult) -> None:
     print(f"  times: {', '.join(f'{k} {v:.2f}s' for k, v in result.timings_s.items())}")
 
 
-def detector_for(weights: list[str], device: torch.device) -> MultiViewDetector | GroundTruthDetector:
+def detector_for(weights: str | None, report: str | None, device: torch.device) -> PassageDetector:
     if not weights:
-        return GroundTruthDetector(VIEWS)
+        return GroundTruthDetector()
 
-    return MultiViewDetector(
-        {ScanView(v): load_detector(p, device=device) for v, p in (w.split("=", 1) for w in weights)}, device
-    )
+    return VolumeScanDetector.from_weights(weights, report=report, device=device)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", default="outputs")
-    parser.add_argument("--weights", nargs="*", default=[], metavar="VIEW=PATH")
+    parser.add_argument("--weights", help="trained 3-D detector (default: the ground-truth oracle)")
+    parser.add_argument("--report", help="the detector's evaluate-volume report (operating thresholds)")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     database_path = out / "demo_inspection.sqlite"
     database_path.unlink(missing_ok=True)
 
-    portal = PortalSpec().with_views(*VIEWS)
+    portal = PortalSpec()
     simulators = {
         name: SampleSimulator(
             SimulationConfig(split=AssetSplit.TEST, base_seed=SEED, portal=portal, randomization=randomization)
@@ -132,7 +137,7 @@ def main() -> None:
             portal,
             rig=first.rig,
             rng=np.random.default_rng(SEED),
-            detector=detector_for(args.weights, device),
+            detector=detector_for(args.weights, report=args.report, device=device),
             database=database,
             device=device,
         )
@@ -153,8 +158,7 @@ def main() -> None:
             describe(results[name])
             plot_sample(
                 sample,
-                views=list(VIEWS),
-                predictions=results[name].predictions(),
+                predictions=results[name].view_boxes,
                 path=out / f"inspection_{name}.png",
                 findings=results[name].overlay(),
             )

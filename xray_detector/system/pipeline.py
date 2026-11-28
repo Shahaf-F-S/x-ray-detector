@@ -1,16 +1,16 @@
 """End-to-end inspection of one vehicle passage, and its record in the inspection database.
 
-    plate camera      -> ALPR                          -> registration number
+    plate camera      -> plate reader (ALPR)           -> registration number
     front camera      -> make / model recognition      -> candidate vehicle models
     scan              -> scan verification (references) -> verified model (or referral)
-    scan              -> DNN detector                  -> threats and persons (boxes per view)
+    scan + model      -> 3-D detector (model prior)    -> persons and threats in the vehicle frame
     scan + model      -> heavy-metal check             -> lead-like / opaque regions not explained by persons
     scan + model      -> empty-space check             -> filled cavities, possible lead covers, blind spots
-    cameras + scan    -> occupancy reconciliation      -> persons in the scan that no camera sees
+    cameras + 3-D     -> occupancy fusion              -> persons in the scan that the cameras should see but do not
     all of the above  -> alarm reasons, and the whole input recorded (compressed) with the result
 
 The model-based checks need the exact vehicle model: if no candidate's reference matches the scan they are
-skipped and the vehicle is referred (UNVERIFIED_MODEL); the detector still runs.
+skipped and the vehicle is referred (UNVERIFIED_MODEL); the detector still runs, without the model prior.
 """
 
 from collections.abc import Iterator
@@ -18,20 +18,14 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from time import perf_counter
-from typing import Any, Protocol
+from typing import Any
 
 import numpy as np
 import torch
 from numpy.typing import NDArray
 
 from xray_detector import __version__
-from xray_detector.cameras.camera import CameraRig
-from xray_detector.cameras.occupancy import (
-    CameraOccupantLocator,
-    OccupancyReconciler,
-    OccupancyReport,
-    ScanPersonLocator,
-)
+from xray_detector.cameras.camera import OCCUPANT_CAMERAS, CameraRig
 from xray_detector.cameras.person_detection import PersonDetector, SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import PlateReader, PlateReading, SimulatedPlateReader
 from xray_detector.cameras.vehicle_identification import (
@@ -39,19 +33,19 @@ from xray_detector.cameras.vehicle_identification import (
     VehicleIdentification,
     VehicleIdentifier,
 )
-from xray_detector.data.sample import ModelPrior, ScanSample
+from xray_detector.data.sample import ScanSample, ViewBoxes
 from xray_detector.data.storage import to_jsonable
 from xray_detector.detection.empty_space import EmptySpaceFinding, EmptySpaceInspector
 from xray_detector.detection.heavy_metal import FindingKind, HeavyMetalFinding, HeavyMetalInspector, ScanAnalysis
-from xray_detector.detection.model import Prediction
 from xray_detector.detection.model_prior import ModelPriorProvider
 from xray_detector.detection.reference import VehicleVerification, VehicleVerifier, VerificationSettings
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.portal import PortalSpec
-from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
 from xray_detector.scene.labels import PERSON_CLASSES, DetectionClass
 from xray_detector.system.alarms import REFERRALS, SECURITY_ALARMS, AlarmReason, Evidence
 from xray_detector.system.database import InspectionDatabase, PassageRecord
+from xray_detector.volumetric.inference import PassageDetections, PassageDetector, project_detections
+from xray_detector.volumetric.occupancy import FusionSettings, OccupancyFusion, OccupancyFusionReport
 
 DETECTION_ALARMS = {
     DetectionClass.WEAPON: AlarmReason.THREAT,
@@ -59,33 +53,28 @@ DETECTION_ALARMS = {
     DetectionClass.HIDDEN_PERSON: AlarmReason.HIDDEN_PERSON,
     DetectionClass.HEAVY_METAL: AlarmReason.HEAVY_METAL,
 }
-"""Alarm raised by a scan detection of each class (occupants raise none by themselves)."""
+"""Alarm raised by each flagged class (occupants raise none by themselves)."""
 
 
-class ScanDetector(Protocol):
-    def predict(
-        self, sample: ScanSample, priors: dict[ScanView, ModelPrior] | None = None
-    ) -> dict[ScanView, Prediction]: ...
+def detection_alarm(detections: PassageDetections | None) -> AlarmReason:
+    """The security alarms of the classes the detector flagged in a passage."""
+    alarm = AlarmReason.NONE
+
+    for cls in detections.flagged if detections is not None else []:
+        alarm |= DETECTION_ALARMS.get(cls, AlarmReason.NONE)
+
+    return alarm
 
 
 @dataclass(frozen=True, slots=True)
 class PipelineSettings:
     lane: str = "lane-1"
-    min_detection_score: float = 0.5
-    """Detections below this score are ignored (operating point of the detector, see evaluation)."""
     min_cavity_coverage: float = 0.5
     """Cavities whose inspectable share is lower are reported as blind spots."""
     top_view: ScanView = ScanView.TRANSMISSION_TOP
-    """Top transmission view: verifies the vehicle model, and its person detections are located in the vehicle
-    (rows map to the lateral position) and compared with the cameras."""
-
-
-@dataclass(frozen=True)
-class Detection:
-    view: ScanView
-    label: DetectionClass
-    score: float
-    box: tuple[float, float, float, float]
+    """The view the vehicle model is verified in."""
+    fusion: FusionSettings = FusionSettings()
+    """How persons in the scan are matched with the heads the stop cameras see."""
 
 
 @dataclass(frozen=True)
@@ -96,12 +85,16 @@ class InspectionResult:
     verification: VehicleVerification
     lateral_offset_m: float | None
     """Lateral offset estimated from the scan (None when the model-based checks were skipped)."""
-    detections: list[Detection]
+    detections: PassageDetections | None
+    """What the 3-D detector found (None without a detector)."""
+    view_boxes: dict[ScanView, ViewBoxes]
+    """The detections drawn into every view (for plotting; the physics checks take the persons' boxes)."""
     heavy_metal: list[HeavyMetalFinding]
     filled_cavities: list[EmptySpaceFinding]
     blind_cavities: dict[str, float]
     """Cavities that could not be inspected (coverage below the setting), with their coverage."""
-    occupancy: OccupancyReport | None
+    occupancy: OccupancyFusionReport | None
+    """Persons in the scan against the heads the stop cameras see (None without cameras or a known model)."""
     alarm: AlarmReason
     evidence: Evidence = Evidence.NONE
     """Physics-based observations shown with the detections (no alarm by themselves)."""
@@ -119,18 +112,6 @@ class InspectionResult:
     @property
     def referred(self) -> bool:
         return bool(self.alarm & REFERRALS)
-
-    def predictions(self) -> dict[ScanView, Prediction]:
-        """Detections as per-view (boxes, labels, scores) arrays, for plotting."""
-        views = {d.view for d in self.detections}
-        return {
-            view: (
-                np.array([d.box for d in self.detections if d.view == view]),
-                np.array([int(d.label) for d in self.detections if d.view == view]),
-                np.array([d.score for d in self.detections if d.view == view]),
-            )
-            for view in views
-        }
 
     def overlay(self) -> dict[ScanView, list[tuple[tuple[float, float, float, float], str]]]:
         """Per view, the physics-based findings as (pixel box, text), for plotting."""
@@ -159,7 +140,7 @@ class InspectionResult:
                 "identification": asdict(self.identification),
                 "verification": asdict(self.verification),
                 "lateral_offset_m": self.lateral_offset_m,
-                "detections": [asdict(d) for d in self.detections],
+                "detections": _detections_summary(self.detections),
                 "heavy_metal": [asdict(f) for f in self.heavy_metal],
                 "filled_cavities": [
                     dict(asdict(f), possible_lead_cover=f.possible_lead_cover) for f in self.filled_cavities
@@ -171,16 +152,28 @@ class InspectionResult:
         )
 
 
-def _occupancy_summary(report: OccupancyReport | None) -> dict[str, Any] | None:
+def _detections_summary(detections: PassageDetections | None) -> dict[str, Any] | None:
+    if detections is None:
+        return None
+
+    return {
+        "flagged": [c.name for c in detections.flagged],
+        "class_scores": {c.name: s for c, s in detections.class_scores.items()},
+        "thresholds": {c.name: t for c, t in detections.thresholds.items()},
+        "objects": [dict(asdict(d), label=d.label.name) for d in detections.detections],
+    }
+
+
+def _occupancy_summary(report: OccupancyFusionReport | None) -> dict[str, Any] | None:
     if report is None:
         return None
 
     return {
-        "visible": report.visible_count,
-        "in_scan": report.scan_person_count,
-        "alarm": report.alarm,
-        "unexplained_in_scan": [asdict(p) for p in report.unexplained_in_scan],
-        "unexplained_camera_detections": report.unexplained_camera_detections,
+        "persons_in_scan": len(report.persons),
+        "heads_seen": len(report.heads),
+        "unseen": sum(p.unseen for p in report.persons),
+        "hidden": report.hidden_persons,
+        "unexplained_heads": report.unexplained_heads,
     }
 
 
@@ -201,32 +194,6 @@ class Stopwatch:
             self.durations[name] = perf_counter() - start
 
 
-class OccupancyCheck:
-    """Visible occupants (camera person detector, triangulated to seats) vs persons in the scan."""
-
-    def __init__(
-        self,
-        person_detector: PersonDetector,
-        rig: CameraRig,
-        scan_locator: ScanPersonLocator,
-        reconciler: OccupancyReconciler = OccupancyReconciler(),
-    ) -> None:
-        self.person_detector, self.scan_locator, self.reconciler = person_detector, scan_locator, reconciler
-        self.camera_locator = CameraOccupantLocator(rig)
-
-    def check(
-        self, sample: ScanSample, model_id: str, view: ScanView, prediction: Prediction, lateral_offset_m: float
-    ) -> OccupancyReport:
-        cameras = sample.cameras
-        detections = [d for frame in cameras.frames.values() for d in self.person_detector.detect(frame)]
-        seats = build_vehicle(model_from_id(model_id)).seats
-        visible, unexplained = self.camera_locator.locate(
-            detections, seats, cameras.measured_pose, cameras.vehicle_length_m
-        )
-        scanned = self.scan_locator.locate(*prediction, sample.views[view], lateral_offset_m)
-        return self.reconciler.reconcile(visible, scanned=scanned, unexplained_camera_detections=unexplained)
-
-
 class InspectionPipeline:
     def __init__(
         self,
@@ -235,37 +202,39 @@ class InspectionPipeline:
         verifier: VehicleVerifier,
         heavy_metal: HeavyMetalInspector,
         empty_space: EmptySpaceInspector,
-        detector: ScanDetector | None = None,
-        occupancy: OccupancyCheck | None = None,
+        detector: PassageDetector | None = None,
+        person_detector: PersonDetector | None = None,
+        rig: CameraRig | None = None,
         database: InspectionDatabase | None = None,
         settings: PipelineSettings = PipelineSettings(),
     ) -> None:
+        """`person_detector` (with the camera `rig`) enables the occupancy fusion."""
         self.plate_reader, self.identifier, self.verifier = plate_reader, identifier, verifier
         self.heavy_metal, self.empty_space, self.detector = heavy_metal, empty_space, detector
-        self.occupancy, self.database, self.settings = occupancy, database, settings
+        self.person_detector, self.database, self.settings = person_detector, database, settings
+        self.portal_spec = heavy_metal.references.portal_spec
         self.priors = ModelPriorProvider(heavy_metal.references)
+        self.fusion = OccupancyFusion(rig, settings=settings.fusion) if person_detector and rig else None
 
     @classmethod
-    def simulated(
+    def build(
         cls,
         portal_spec: PortalSpec,
         rig: CameraRig,
-        rng: np.random.Generator,
-        detector: ScanDetector | None = None,
+        plate_reader: PlateReader,
+        identifier: VehicleIdentifier,
+        person_detector: PersonDetector | None = None,
+        detector: PassageDetector | None = None,
         database: InspectionDatabase | None = None,
         device: torch.device | None = None,
         settings: PipelineSettings = PipelineSettings(),
         heavy_metal: HeavyMetalInspector | None = None,
         verification: VerificationSettings = VerificationSettings(),
     ) -> InspectionPipeline:
-        """Pipeline with the sensor models of the camera networks (ALPR, MMR, person detector)."""
+        """A pipeline from the lane's networks: plate reader, make / model recognizer and camera person detector
+        (`FastAlprPlateReader`, `ImageVehicleIdentifier` and `KeypointPersonDetector` on a real lane; without a
+        person detector there is no occupancy check), and the scan detector (`VolumeScanDetector`)."""
         heavy_metal = heavy_metal or HeavyMetalInspector(portal_spec, device)
-        occupancy = None
-
-        if settings.top_view in portal_spec.views:
-            locator = ScanPersonLocator(portal_spec.views[settings.top_view].fan)
-            occupancy = OccupancyCheck(SimulatedPersonDetector(rng), rig=rig, scan_locator=locator)
-
         verifier = VehicleVerifier(
             heavy_metal.references,
             settings=verification,
@@ -273,15 +242,46 @@ class InspectionPipeline:
             registration=heavy_metal.analyzers[settings.top_view].pixels.registration.registered,
         )
         return cls(
-            SimulatedPlateReader(rng),
-            identifier=SimulatedVehicleIdentifier(rng),
+            plate_reader,
+            identifier=identifier,
             verifier=verifier,
             heavy_metal=heavy_metal,
             empty_space=EmptySpaceInspector(heavy_metal),
             detector=detector,
-            occupancy=occupancy,
+            person_detector=person_detector,
+            rig=rig,
             database=database,
             settings=settings,
+        )
+
+    @classmethod
+    def simulated(
+        cls,
+        portal_spec: PortalSpec,
+        rig: CameraRig,
+        rng: np.random.Generator,
+        detector: PassageDetector | None = None,
+        database: InspectionDatabase | None = None,
+        device: torch.device | None = None,
+        settings: PipelineSettings = PipelineSettings(),
+        heavy_metal: HeavyMetalInspector | None = None,
+        verification: VerificationSettings = VerificationSettings(),
+        identifier: VehicleIdentifier | None = None,
+    ) -> InspectionPipeline:
+        """Pipeline with the sensor models of the camera networks (plate reader, person detector) for simulated
+        passages, and the simulated vehicle recognizer unless another `identifier` is given (`make_identifier`)."""
+        return cls.build(
+            portal_spec,
+            rig=rig,
+            plate_reader=SimulatedPlateReader(rng),
+            identifier=identifier or SimulatedVehicleIdentifier(rng),
+            person_detector=SimulatedPersonDetector(rng),
+            detector=detector,
+            database=database,
+            device=device,
+            settings=settings,
+            heavy_metal=heavy_metal,
+            verification=verification,
         )
 
     def inspect(self, sample: ScanSample, recorded_at: datetime | None = None, record: bool = True) -> InspectionResult:
@@ -295,21 +295,15 @@ class InspectionPipeline:
             verification = self.verifier.verify(sample, [model for model, _ in identification.candidates])
 
         with clock.stage("detection"):
-            predictions = self._predictions(sample, model_id=verification.model_id if verification.verified else None)
+            detections = self._detect(sample, model_id=verification.model_id if verification.verified else None)
+            boxes = project_detections(sample, result=detections, portal=self.portal_spec) if detections else {}
 
         with clock.stage("model_checks"):
-            analysis, metal, cavities, blind = self._model_checks(
-                sample, verification=verification, predictions=predictions
-            )
+            analysis, metal, cavities, blind = self._model_checks(sample, verification=verification, boxes=boxes)
 
         with clock.stage("occupancy"):
-            occupancy = self._occupancy(
-                sample,
-                verification=verification,
-                identification=identification,
-                predictions=predictions,
-                analysis=analysis,
-            )
+            model_id = verification.model_id if verification.verified else identification.model_id
+            occupancy = self._occupancy(sample, detections=detections, model_id=model_id)
 
         result = InspectionResult(
             recorded_at=recorded_at or datetime.now(UTC),
@@ -317,14 +311,15 @@ class InspectionPipeline:
             identification=identification,
             verification=verification,
             lateral_offset_m=analysis.lateral_offset_m if analysis else None,
-            detections=_detections(predictions),
+            detections=detections,
+            view_boxes=boxes,
             heavy_metal=metal,
             filled_cavities=cavities,
             blind_cavities=blind,
             occupancy=occupancy,
             alarm=AlarmReason.NONE,
         )
-        result = replace(result, alarm=self._alarm(result), evidence=_evidence(result))
+        result = replace(result, alarm=_alarm(result), evidence=_evidence(result))
 
         if not record:
             return replace(result, timings_s=clock.durations)
@@ -338,27 +333,22 @@ class InspectionPipeline:
 
         return self.plate_reader.read(sample.cameras), self.identifier.identify(sample.cameras)
 
-    def _predictions(self, sample: ScanSample, model_id: str | None) -> dict[ScanView, Prediction]:
-        """Detections above the operating score; prior-aware detectors get the verified model's priors."""
+    def _detect(self, sample: ScanSample, model_id: str | None) -> PassageDetections | None:
+        """The detector's findings; a prior-aware detector gets the verified model's prior."""
 
         if self.detector is None:
-            return {}
+            return None
 
-        prior_aware = getattr(self.detector, "uses_model_prior", False)
-        priors = self.priors.priors(sample, model_id=model_id) if prior_aware and model_id else None
-        minimum = self.settings.min_detection_score
-        return {
-            view: (boxes[scores >= minimum], labels[scores >= minimum], scores[scores >= minimum])
-            for view, (boxes, labels, scores) in self.detector.predict(sample, priors=priors).items()
-        }
+        priors = self.priors.priors(sample, model_id=model_id) if self.detector.uses_model_prior and model_id else None
+        return self.detector.detect(sample, priors=priors)
 
     def _model_checks(
-        self, sample: ScanSample, verification: VehicleVerification, predictions: dict[ScanView, Prediction]
+        self, sample: ScanSample, verification: VehicleVerification, boxes: dict[ScanView, ViewBoxes]
     ) -> tuple[ScanAnalysis | None, list[HeavyMetalFinding], list[EmptySpaceFinding], dict[str, float]]:
         if not verification.verified:
             return None, [], [], {}
 
-        model, persons = verification.model_id, _person_boxes(predictions)
+        model, persons = verification.model_id, _person_boxes(boxes)
         analysis = self.heavy_metal.analyses(sample, model)
         metal = self.heavy_metal.inspect(sample, model, persons, analysis)
         cavities = self.empty_space.inspect(sample, model, persons, analysis)
@@ -367,41 +357,16 @@ class InspectionPipeline:
         return analysis, metal, cavities, blind
 
     def _occupancy(
-        self,
-        sample: ScanSample,
-        verification: VehicleVerification,
-        identification: VehicleIdentification,
-        predictions: dict[ScanView, Prediction],
-        analysis: ScanAnalysis | None,
-    ) -> OccupancyReport | None:
-        view = self.settings.top_view
-        model = verification.model_id if verification.verified else identification.model_id
+        self, sample: ScanSample, detections: PassageDetections | None, model_id: str | None
+    ) -> OccupancyFusionReport | None:
+        """The camera fusion, when the stop cameras delivered frames and the vehicle model is known."""
 
-        if self.occupancy is None or sample.cameras is None or model is None or view not in predictions:
+        if self.fusion is None or detections is None or sample.cameras is None or model_id is None:
             return None
 
-        offset = analysis.lateral_offset_m if analysis else sample.metadata.measured_lateral_offset_m
-        return self.occupancy.check(
-            sample, model_id=model, view=view, prediction=predictions[view], lateral_offset_m=offset
-        )
-
-    def _alarm(self, result: InspectionResult) -> AlarmReason:
-        alarm = AlarmReason.NONE
-
-        for detection in result.detections:
-            alarm |= DETECTION_ALARMS.get(detection.label, AlarmReason.NONE)
-
-        conditions = {
-            AlarmReason.OCCUPANCY: bool(result.occupancy and result.occupancy.alarm),
-            AlarmReason.NOT_INSPECTABLE: any(f.kind == FindingKind.OPAQUE for f in result.heavy_metal),
-            AlarmReason.UNVERIFIED_MODEL: not result.verification.verified,
-            AlarmReason.UNREAD_PLATE: result.plate.text is None,
-        }
-
-        for reason, condition in conditions.items():
-            alarm |= reason if condition else AlarmReason.NONE
-
-        return alarm
+        frames = sample.cameras.frames
+        persons = [d for p, f in frames.items() if p in OCCUPANT_CAMERAS for d in self.person_detector.detect(f)]
+        return self.fusion.fuse(detections.decoded, persons, capture=sample.cameras, model_id=model_id)
 
     def _recorded(self, sample: ScanSample, result: InspectionResult, clock: Stopwatch) -> InspectionResult:
         if self.database is None:
@@ -426,6 +391,21 @@ class InspectionPipeline:
         return replace(result, timings_s=clock.durations, passage_id=passage_id)
 
 
+def _alarm(result: InspectionResult) -> AlarmReason:
+    alarm = detection_alarm(result.detections)
+    conditions = {
+        AlarmReason.OCCUPANCY: bool(result.occupancy and any(p.unseen for p in result.occupancy.persons)),
+        AlarmReason.NOT_INSPECTABLE: any(f.kind == FindingKind.OPAQUE for f in result.heavy_metal),
+        AlarmReason.UNVERIFIED_MODEL: not result.verification.verified,
+        AlarmReason.UNREAD_PLATE: result.plate.text is None,
+    }
+
+    for reason, condition in conditions.items():
+        alarm |= reason if condition else AlarmReason.NONE
+
+    return alarm
+
+
 def _evidence(result: InspectionResult) -> Evidence:
     conditions = {
         Evidence.FILLED_CAVITY: bool(result.filled_cavities),
@@ -440,15 +420,7 @@ def _evidence(result: InspectionResult) -> Evidence:
     return evidence
 
 
-def _detections(predictions: dict[ScanView, Prediction]) -> list[Detection]:
-    return [
-        Detection(view=view, label=DetectionClass(int(label)), score=float(score), box=tuple(float(v) for v in box))
-        for view, (boxes, labels, scores) in predictions.items()
-        for box, label, score in zip(boxes, labels, scores)
-    ]
-
-
-def _person_boxes(predictions: dict[ScanView, Prediction]) -> dict[ScanView, NDArray]:
+def _person_boxes(boxes: dict[ScanView, ViewBoxes]) -> dict[ScanView, NDArray]:
     """Per view, the boxes of detected persons (their bodies explain dense and opaque regions)."""
     person_labels = [int(c) for c in PERSON_CLASSES]
-    return {view: boxes[np.isin(labels, person_labels)] for view, (boxes, labels, _) in predictions.items()}
+    return {view: b[np.isin(labels, person_labels)] for view, (b, labels, _) in boxes.items()}

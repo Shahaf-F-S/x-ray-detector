@@ -24,8 +24,7 @@ from xray_detector.scene.randomizer import RandomizationConfig, ShieldingRates, 
 
 VIEWS = (ScanView.TRANSMISSION_TOP, ScanView.TRANSMISSION_SIDE)
 SHIELDED = RandomizationConfig(
-    threats=ThreatRates(weapon=0.8, explosive=0.5),
-    shielding=ShieldingRates(given_threat=1.0, decoy=0.1)
+    threats=ThreatRates(weapon=0.8, explosive=0.5), shielding=ShieldingRates(given_threat=1.0, decoy=0.1)
 )
 
 
@@ -33,10 +32,7 @@ def person_boxes(sample) -> dict[ScanView, np.ndarray]:
     """Stand-in for the scan detector's person detections."""
     return {
         view: np.array(
-            [
-                o.boxes[view].box for o in sample.objects
-                if o.label in PERSON_CLASSES and view in o.boxes
-            ]
+            [o.boxes[view].box for o in sample.objects if o.label in PERSON_CLASSES and view in o.boxes]
         ).reshape(-1, 4)
         for view in sample.views
     }
@@ -52,10 +48,7 @@ def main() -> None:
 
     portal = PortalSpec().with_views(*VIEWS)
     simulator = SampleSimulator(
-        SimulationConfig(
-            split=AssetSplit.TEST, portal=portal,
-            randomization=SHIELDED, cameras=None
-        )
+        SimulationConfig(split=AssetSplit.TEST, portal=portal, randomization=SHIELDED, cameras=None)
     )
     inspector = HeavyMetalInspector(portal, simulator.portal.device)
 
