@@ -6,13 +6,17 @@ from xray_detector.detection.check_evaluation import (
     CavityFinding,
     PassageOutcome,
     Thresholds,
+    _other_model,
     calibrate,
     report,
     wilson_interval,
 )
+from xray_detector.scene.assets.real_vehicles import real_models_by_type
 
 
-def _outcome(scenario: str, volumes: list[float], contraband: list[tuple[str, float]] = (), mismatch: float = 0.05):
+def _outcome(
+    scenario: str, volumes: list[float], contraband: list[tuple[str, str, float]] = (), mismatch: float = 0.05
+):
     return PassageOutcome(
         scenario=scenario,
         sample_id=0,
@@ -46,11 +50,21 @@ def test_calibration_flags_at_most_the_target_share_of_ordinary_vehicles():
 
 def test_report_counts_found_items_at_the_threshold():
     outcomes = [
-        _outcome("cavity_contraband", volumes=[3e-4], contraband=[("door_cavity", 2.1)]),
-        _outcome("cavity_contraband", volumes=[1e-5], contraband=[("door_cavity", 2.0)]),
+        _outcome("cavity_contraband", volumes=[3e-4], contraband=[("weapon", "door_cavity", 2.1)]),
+        _outcome("cavity_contraband", volumes=[1e-5], contraband=[("explosive", "door_cavity", 2.0)]),
         _outcome("ordinary", volumes=[]),
     ]
     result = report(outcomes, Thresholds(fill_volume_m3=1e-4, max_mismatch=0.1))
     assert result["cavity_items_found"]["door_cavity"]["rate"] == pytest.approx(0.5)
+    assert result["cavity_items_found_by_class"]["weapon"]["rate"] == 1.0
+    assert result["cavity_items_found_by_class"]["explosive"]["rate"] == 0.0
     assert result["ordinary_vehicles_flagged_cavity"]["rate"] == 0.0
     assert result["verification_accepts_true_model"]["rate"] == 1.0
+
+
+@pytest.mark.usefixtures("real_external")
+def test_the_other_model_of_a_converted_vehicle_is_another_converted_vehicle():
+    models = [m for ids in real_models_by_type().values() for m in ids]
+    others = {m: _other_model(m) for m in models}
+    assert all(other != m and other in models for m, other in others.items())
+    assert _other_model("vehicle_sedan/001") == "vehicle_sedan/008"

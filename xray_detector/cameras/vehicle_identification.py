@@ -18,6 +18,8 @@ import torchvision
 
 from xray_detector.cameras.camera import CameraCapture, CameraPosition
 from xray_detector.scene.assets.catalog import AssetCatalog
+from xray_detector.scene.assets.fleet import model_from_id
+from xray_detector.scene.assets.real_vehicles import is_real, real_models_by_type
 
 CLASSIFIER_INPUT_SIZE = 224
 IMAGENET_MEAN, IMAGENET_STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -59,10 +61,7 @@ class SimulatedVehicleIdentifier:
         if not truth:
             return VehicleIdentification(model_id=None, confidence=0.0, candidates=())
 
-        family, variant = truth.split("/")
-        others = [
-            f"{family}/{v:03d}" for v in self.rng.permutation(self.catalog.variants_per_family) if v != int(variant)
-        ][: self.spec.top_k]
+        others = self._confusable(truth)
 
         if self.rng.random() < self.spec.accuracy:
             ranked = [truth] + others[: self.spec.top_k - 1]
@@ -73,9 +72,21 @@ class SimulatedVehicleIdentifier:
         else:
             ranked = others[: self.spec.top_k]
 
+        ranked = ranked or [truth]
         scores = np.sort(self.rng.dirichlet(np.full(len(ranked), 0.5)))[::-1]
         candidates = tuple((model, float(score)) for model, score in zip(ranked, scores))
         return VehicleIdentification(model_id=candidates[0][0], confidence=candidates[0][1], candidates=candidates)
+
+    def _confusable(self, truth: str) -> list[str]:
+        """Other models of the same family (vehicle type) in random order: the ones a recogniser confuses."""
+        family, variant = truth.split("/")
+
+        if is_real(truth):
+            same_type = real_models_by_type().get(model_from_id(truth).vehicle_type, [])
+            return [m for m in self.rng.permutation(same_type) if m != truth][: self.spec.top_k]
+
+        variants = self.rng.permutation(self.catalog.variants_per_family)
+        return [f"{family}/{v:03d}" for v in variants if v != int(variant)][: self.spec.top_k]
 
 
 class ImageVehicleIdentifier:

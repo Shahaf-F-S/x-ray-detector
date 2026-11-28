@@ -214,7 +214,7 @@ def test_threat_rates_produce_a_controlled_positive_fraction():
         any(o.label is not None and o.label.is_threat for o in randomizer.sample(np.random.default_rng(s)).objects)
         for s in range(120)
     ]
-    assert 0.25 < np.mean(positives) < 0.65
+    assert 0.55 < np.mean(positives) < 0.85  # About a quarter of the samples carry no threat.
 
 
 def test_scenes_are_identical_across_processes():
@@ -287,4 +287,7 @@ def test_occupants_heads_clear_the_roof_liner():
 
         for occupant in (o for o in scene.objects if o.label == DetectionClass.OCCUPANT):
             head = max(occupant.solids, key=lambda s: s.aabb().maximum[2])
-            assert head.aabb().maximum[2] <= builder._ceiling_z(float(head.center[0])) - margin + 0.005, seed
+            assert (
+                head.aabb().maximum[2]
+                <= builder._ceiling(float(head.center[0]), float(head.center[1])) - margin + 0.005
+            ), seed

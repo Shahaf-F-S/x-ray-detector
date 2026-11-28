@@ -16,7 +16,8 @@ from typing import Final
 import numpy as np
 
 HUMAN_FAMILY: Final = "human"
-FAMILY_VARIANTS: Final = MappingProxyType({HUMAN_FAMILY: 400})
+ANATOMY_FAMILY: Final = "anatomy"
+FAMILY_VARIANTS: Final = MappingProxyType({HUMAN_FAMILY: 400, ANATOMY_FAMILY: 400})
 """Families with more variants than the default: bodies vary in many independent ways (sex, height, sitting
 height, breadth, girth, belly, age), so a detector needs many of them to generalize."""
 

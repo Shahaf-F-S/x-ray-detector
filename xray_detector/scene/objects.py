@@ -25,6 +25,45 @@ class Zone:
     """Material filling the zone; objects placed here displace it (AIR for cavities, FABRIC in packed bags)."""
 
 
+@dataclass(frozen=True, eq=False)
+class StructureGrid:
+    """Cells of a regular grid (vehicle frame) that are occupied: a real vehicle's structure, or a tank's
+    interior. Placed objects must stay out of a vehicle's structure."""
+
+    origin: np.ndarray
+    cell_m: float
+    solid: np.ndarray
+    """(nx, ny, nz) occupancy."""
+
+    def blocked(self, points: np.ndarray) -> np.ndarray:
+        """Per point (N, 3): inside an occupied cell (points outside the grid are free)."""
+        index = np.floor((np.asarray(points, dtype=float) - self.origin) / self.cell_m).astype(np.int64)
+        inside = np.all((index >= 0) & (index < np.array(self.solid.shape)), axis=-1)
+        result = np.zeros(len(index), dtype=bool)
+        valid = index[inside]
+        result[inside] = self.solid[valid[:, 0], valid[:, 1], valid[:, 2]]
+        return result
+
+
+@dataclass(frozen=True, eq=False)
+class CeilingMap:
+    """Height of the cabin's ceiling (the first structure above the cabin space) per (x, y) cell."""
+
+    origin: np.ndarray
+    cell_m: float
+    height: np.ndarray
+    """(nx, ny) heights, NaN outside the cabin."""
+
+    def at(self, x: float, y: float) -> float | None:
+        i, j = np.floor((np.array([x, y]) - self.origin) / self.cell_m).astype(int)
+
+        if not (0 <= i < self.height.shape[0] and 0 <= j < self.height.shape[1]):
+            return None
+
+        value = float(self.height[i, j])
+        return None if np.isnan(value) else value
+
+
 @dataclass(frozen=True)
 class AssetTemplate:
     """An asset in its own local frame, before placement."""

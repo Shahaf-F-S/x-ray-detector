@@ -48,7 +48,7 @@ from xray_detector.detection.model_prior import ModelPriorProvider
 from xray_detector.detection.reference import VehicleVerification, VehicleVerifier, VerificationSettings
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.portal import PortalSpec
-from xray_detector.scene.assets.vehicles import build_vehicle, model_from_id
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
 from xray_detector.scene.labels import PERSON_CLASSES, DetectionClass
 from xray_detector.system.alarms import REFERRALS, SECURITY_ALARMS, AlarmReason, Evidence
 from xray_detector.system.database import InspectionDatabase, PassageRecord

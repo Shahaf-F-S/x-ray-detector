@@ -17,6 +17,7 @@ import numpy as np
 
 from xray_detector.geometry import (
     AABB,
+    MeshSolid,
     Solid,
     bounds_of,
     box,
@@ -30,9 +31,10 @@ from xray_detector.geometry import (
 from xray_detector.physics.materials import Material
 from xray_detector.scene.assets.catalog import asset_id, variant_rng
 from xray_detector.scene.labels import ZoneKind
-from xray_detector.scene.objects import Zone
+from xray_detector.scene.objects import CeilingMap, StructureGrid, Zone
 
 Range = tuple[float, float]
+AnySolid = Solid | MeshSolid
 Y_AXIS = np.array([0.0, 1.0, 0.0])
 X_AXIS = np.array([1.0, 0.0, 0.0])
 Z_AXIS = np.array([0.0, 0.0, 1.0])
@@ -252,6 +254,10 @@ class VehicleOptions:
     spare_wheel: bool = True
     false_floor: bool = False
     """Raised cargo floor creating a hidden compartment (aftermarket or smuggling modification)."""
+    front_seat_track_m: tuple[float, float] = (0.0, 0.0)
+    """(left, right) front seat position on its track from the model's design position (+ forward)."""
+    front_seat_recline_rad: tuple[float, float] = (0.0, 0.0)
+    """(left, right) front seat back recline beyond the design angle (+ rearwards)."""
 
 
 @dataclass(frozen=True)
@@ -265,19 +271,36 @@ class Seat:
     knee_room_x: float
     """Largest x an occupant's knees may reach (dashboard or seat ahead)."""
     is_driver: bool = False
+    backrest_rad: float | None = None
+    """This seat's backrest angle from vertical (real vehicles); None: the model's design angle."""
 
 
 @dataclass
 class Vehicle:
     model: VehicleModel
     options: VehicleOptions
-    solids: list[Solid]
+    solids: list[AnySolid]
     seats: list[Seat]
     zones: list[Zone]
+    structure: StructureGrid | None = None
+    """Occupied cells of a real vehicle (placed objects stay out); procedural vehicles place by zones only."""
+    ceiling: CeilingMap | None = None
 
     @cached_property
     def bounds(self) -> AABB:
         return bounds_of(self.solids)
+
+    def backrest_of(self, seat: Seat) -> float:
+        return self.model.backrest_angle_rad if seat.backrest_rad is None else seat.backrest_rad
+
+    def ceiling_z(self, x: float, y: float) -> float | None:
+        """Height of the cabin ceiling above (x, y): measured for a real vehicle, the roof liner otherwise."""
+
+        if self.ceiling is not None:
+            return self.ceiling.at(x, y)
+
+        liners = [z for z in self.zones_of(ZoneKind.ROOF_LINER) if z.region.minimum[0] <= x <= z.region.maximum[0]]
+        return min((z.region.minimum[2] for z in liners), default=None)
 
     def zones_of(self, kind: ZoneKind) -> list[Zone]:
         return [z for z in self.zones if z.kind == kind]
@@ -888,7 +911,7 @@ class _VehicleBuilder:
                 material=Material.POLYPROPYLENE,
             )
         )
-        y_driver, y_passenger = self.seat_y(1, SeatPosition.FRONT_LEFT), self.seat_y(1, SeatPosition.FRONT_RIGHT)
+        y_driver, y_passenger = self.seat_y(SeatPosition.FRONT_LEFT), self.seat_y(SeatPosition.FRONT_RIGHT)
         self._add(
             _box_between(
                 (fw - 0.47, fw - 0.37),
@@ -934,7 +957,7 @@ class _VehicleBuilder:
         )
 
     # ------------------------------------------------------------------ seats
-    def seat_y(self, row: int, position: SeatPosition) -> float:
+    def seat_y(self, position: SeatPosition) -> float:
         outboard = 0.205 * self.model.width
 
         if position.value.endswith("left"):
@@ -973,7 +996,7 @@ class _VehicleBuilder:
             knee_room = (self.x_firewall - 0.50) if row == 1 else (rows[row - 2][1] - 0.22)
 
             for position in positions:
-                hy = self.seat_y(row, position)
+                hy = self.seat_y(position)
                 self.seats.append(
                     Seat(
                         position=position,
@@ -987,7 +1010,7 @@ class _VehicleBuilder:
 
             if row == 1:
                 for position in positions:
-                    self._bucket_seat(hx, hy=self.seat_y(row, position), hz=hz)
+                    self._bucket_seat(hx, hy=self.seat_y(position), hz=hz)
 
             else:
                 self._bench(row, hx=hx, hz=hz, positions=positions)
@@ -1103,7 +1126,7 @@ class _VehicleBuilder:
         top, up = self._backrest(hx, hy=0.0, hz=hz, width=width, foam=Material.POLYURETHANE_FOAM)
 
         for position in positions:
-            self._headrest(top, up=up, hy=self.seat_y(row, position))
+            self._headrest(top, up=up, hy=self.seat_y(position))
 
         support_z = self.raised_floor_z + 0.002 if row == 2 else self.cargo_floor_z + 0.002
         self._zone(
@@ -1116,7 +1139,7 @@ class _VehicleBuilder:
         )
 
         for position in positions:
-            hy = self.seat_y(row, position)
+            hy = self.seat_y(position)
             self._zone(
                 f"seat_surface_{position.value}",
                 ZoneKind.SEAT_SURFACE,
@@ -1256,7 +1279,6 @@ class _VehicleBuilder:
                     y=(inner_y[0] + wall, inner_y[1] - wall),
                     z_bottom=bottom + 0.005 + wall,
                     z_top=top_z - 0.02 - wall,
-                    wall=wall,
                 ),
             )
             return
@@ -1275,7 +1297,7 @@ class _VehicleBuilder:
         self._zone("spare_wheel_well", ZoneKind.SPARE_WHEEL_WELL, x=inner_x, y=inner_y, z=(zone_bottom, top_z - 0.004))
 
     def _pickup_bed(self) -> None:
-        m, hw, g = self.model, self.half_w, self.model.body_gauge
+        hw, g = self.half_w, self.model.body_gauge
         bed_x = (0.08, self.cabin_rear_x - 0.05)
         bed_floor, bed_top = self.cargo_floor_z, self.cargo_floor_z + 0.48
         inner_y = (-hw + 0.06, hw - 0.06)
@@ -1487,7 +1509,7 @@ class _VehicleBuilder:
 
     def _engine_bay_common(self, engine_front_x: float) -> None:
         """Radiator, 12 V battery and the free engine-bay volume in front of the engine."""
-        m, gc = self.model, self.model.ground_clearance
+        gc = self.model.ground_clearance
         radiator_x = self.length - 0.25
         self._add(
             filled_shell((radiator_x, 0.0, gc + 0.40), (0.03, 0.70, 0.40), 0.002, Material.ALUMINIUM, Material.WATER)
@@ -1534,7 +1556,7 @@ class _VehicleBuilder:
         )
         self._engine_bay_common(self.x_front_axle + 0.38)
 
-    def _fuel_fill(self, x: Range, y: Range, z_bottom: float, z_top: float, wall: float) -> Solid:
+    def _fuel_fill(self, x: Range, y: Range, z_bottom: float, z_top: float) -> Solid:
         level = z_bottom + self.options.fuel_level * (z_top - z_bottom)
         return _box_between(x, y, (z_bottom, max(level, z_bottom + 0.002)), material=Material.GASOLINE)
 
@@ -1588,7 +1610,6 @@ class _VehicleBuilder:
                 y=(y[0] + wall, y[1] - wall),
                 z_bottom=z[0] + wall,
                 z_top=z[1] - wall,
-                wall=wall,
             )
         )
 

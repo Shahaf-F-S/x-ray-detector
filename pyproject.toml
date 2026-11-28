@@ -17,6 +17,9 @@ dependencies = [
     "torch>=2.2",
     "torchvision>=0.17",
     "tqdm>=4.66",
+    "anny>=0.6",         # parametric human body model (Apache 2.0, CC0 assets); brings NVIDIA Warp and trimesh
+    "warp-lang>=1.9",    # GPU ray queries on triangle meshes
+    "trimesh>=4.0",
 ]
 
 [project.optional-dependencies]

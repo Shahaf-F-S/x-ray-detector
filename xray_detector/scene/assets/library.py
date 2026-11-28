@@ -7,8 +7,11 @@ from types import MappingProxyType
 import numpy as np
 
 from xray_detector.scene.assets import clutter, shielding, threats
-from xray_detector.scene.assets.catalog import AssetCatalog, AssetSplit
+from xray_detector.scene.assets.anatomy import AnatomicalBody, anatomical_body
+from xray_detector.scene.assets.catalog import ANATOMY_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import HUMAN_FAMILY, BodyShape, sample_body_shape
+from xray_detector.scene.assets.real_threats import threat_keys, threat_template
+from xray_detector.scene.assets.real_vehicles import real_model, real_models_by_type
 from xray_detector.scene.assets.vehicles import VehicleModel, VehicleType, sample_vehicle_model
 from xray_detector.scene.labels import ObjectKind
 from xray_detector.scene.objects import AssetTemplate
@@ -26,6 +29,10 @@ BUILDERS: Mapping[ObjectKind, AssetBuilder] = MappingProxyType(
         ObjectKind.PLASTIC_EXPLOSIVE: threats.build_plastic_explosive,
         ObjectKind.PIPE_BOMB: threats.build_pipe_bomb,
         ObjectKind.ANFO_CHARGE: threats.build_anfo_charge,
+        ObjectKind.TNT_BLOCK: threats.build_tnt_block,
+        ObjectKind.DYNAMITE: threats.build_dynamite,
+        ObjectKind.LANDMINE: threats.build_landmine,
+        ObjectKind.GUNPOWDER: threats.build_gunpowder,
         ObjectKind.LEAD_SHEET: shielding.build_lead_sheet,
         ObjectKind.LEAD_LINED_CASE: shielding.build_lead_lined_case,
         ObjectKind.SUITCASE: clutter.build_suitcase,
@@ -41,6 +48,14 @@ BUILDERS: Mapping[ObjectKind, AssetBuilder] = MappingProxyType(
         ObjectKind.BLANKET: clutter.build_blanket,
         ObjectKind.SUBWOOFER: clutter.build_subwoofer,
         ObjectKind.POWER_DRILL: clutter.build_power_drill,
+        ObjectKind.SUGAR: clutter.build_sugar,
+        ObjectKind.FLOUR: clutter.build_flour,
+        ObjectKind.CHEESE: clutter.build_cheese,
+        ObjectKind.CHOCOLATE: clutter.build_chocolate,
+        ObjectKind.SOAP: clutter.build_soap,
+        ObjectKind.CANDLES: clutter.build_candles,
+        ObjectKind.HONEY: clutter.build_honey,
+        ObjectKind.FERTILIZER: clutter.build_fertilizer,
     }
 )
 
@@ -60,6 +75,29 @@ class AssetLibrary:
         variant = self.catalog.sample_variant(_vehicle_family(vehicle_type), split=self.split, rng=rng)
         return sample_vehicle_model(vehicle_type, variant)
 
+    def real_vehicle_model(self, vehicle_types: Mapping[VehicleType, float], rng: np.random.Generator) -> VehicleModel:
+        """A converted real vehicle: the type by the configured weights (over the types that have real models),
+        then one of its models. Every split uses every real model (there are few; held-out scenes, bodies and
+        threats test generalisation)."""
+        available = real_models_by_type()
+        types = [t for t in vehicle_types if t in available]
+        weights = np.array([vehicle_types[t] for t in types], dtype=float)
+        chosen = types[rng.choice(len(types), p=weights / weights.sum())]
+        return real_model(available[chosen][int(rng.integers(len(available[chosen])))])
+
+    def anatomical_body(
+        self, rng: np.random.Generator, child: bool | None = None, attempts: int = 50
+    ) -> AnatomicalBody:
+        """An anatomical body of this split; `child` restricts to children (True) or adults (False)."""
+
+        for _ in range(attempts):
+            body = anatomical_body(self.catalog.sample_variant(ANATOMY_FAMILY, split=self.split, rng=rng))
+
+            if child is None or body.is_child == child:
+                return body
+
+        return body
+
     def body_shape(self, rng: np.random.Generator, child: bool | None = None, attempts: int = 50) -> BodyShape:
         """A body of this split; `child` restricts to children (True) or adults (False)."""
         shape = sample_body_shape(self.catalog.sample_variant(HUMAN_FAMILY, split=self.split, rng=rng))
@@ -72,6 +110,13 @@ class AssetLibrary:
 
         return shape
 
-    def template(self, kind: ObjectKind, rng: np.random.Generator) -> AssetTemplate:
+    def template(self, kind: ObjectKind, rng: np.random.Generator, real_share: float = 0.0) -> AssetTemplate:
+        """An asset of `kind`: with probability `real_share` a converted 3-D model of this split, where the kind
+        has any, otherwise a variant of its parametric builder."""
+        keys = threat_keys(kind, split=self.split) if real_share > 0.0 else []
+
+        if keys and rng.random() < real_share:
+            return threat_template(keys[int(rng.integers(len(keys)))])
+
         variant = self.catalog.sample_variant(kind.value, split=self.split, rng=rng)
         return BUILDERS[kind](variant, rng)

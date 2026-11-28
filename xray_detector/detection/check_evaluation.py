@@ -24,6 +24,7 @@ from xray_detector.detection.reference import VehicleVerifier
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.assets.catalog import AssetCatalog, AssetSplit
+from xray_detector.scene.assets.real_vehicles import is_real, real_model, real_models_by_type
 from xray_detector.scene.labels import PERSON_CLASSES, DetectionClass, ZoneKind
 from xray_detector.scene.randomizer import RandomizationConfig, ShieldingRates, ThreatRates
 
@@ -34,7 +35,8 @@ MATCH_DISTANCE_M: Final = 0.6
 WILSON_Z: Final = 1.96
 """95 % confidence intervals."""
 OTHER_MODEL_STEP: Final = 7
-"""The 'other model' of a passage is the variant this many places further in the same family."""
+"""The 'other model' of a procedural passage is the variant this many places further in the same family (of a
+converted vehicle, the next converted model of its type)."""
 
 SCENARIOS: Final = {
     "ordinary": RandomizationConfig(
@@ -75,8 +77,8 @@ class PassageOutcome:
     mismatch_other: float
     cavity_findings: list[CavityFinding]
     """Every filled-cavity finding, whatever its volume (the volume threshold is applied when scoring)."""
-    contraband: list[tuple[str, float]]
-    """(zone kind, x) of contraband placed in normally empty spaces."""
+    contraband: list[tuple[str, str, float]]
+    """(class, zone kind, x) of contraband placed in normally empty spaces."""
     shielded: bool
     heavy_metal_flagged: bool
 
@@ -134,7 +136,7 @@ class CheckEvaluator:
                 CavityFinding(kind=f.kind.value, x_m=f.center_m[0], volume_m3=f.volume_m3) for f in findings
             ],
             contraband=[
-                (o.zone.value, o.center_m[0])
+                (o.label.name.lower(), o.zone.value, o.center_m[0])
                 for o in sample.objects
                 if o.label in CONTRABAND and o.zone in NORMALLY_EMPTY
             ],
@@ -155,6 +157,14 @@ def _person_boxes(sample: ScanSample) -> dict[ScanView, np.ndarray]:
 
 
 def _other_model(model_id: str) -> str:
+    """A different model for the verification check to tell apart from the true one."""
+
+    if is_real(model_id):
+        by_type = real_models_by_type()
+        same = by_type[real_model(model_id).vehicle_type]
+        candidates = same if len(same) > 1 else [m for models in by_type.values() for m in models]
+        return candidates[(candidates.index(model_id) + 1) % len(candidates)]
+
     family, variant = model_id.split("/")
     return f"{family}/{(int(variant) + OTHER_MODEL_STEP) % AssetCatalog().variants_per_family:03d}"
 
@@ -188,11 +198,15 @@ def _rate(successes: int, trials: int) -> dict[str, float]:
 def report(outcomes: list[PassageOutcome], thresholds: Thresholds) -> dict:
     """Rates with 95 % intervals at the given thresholds."""
     by = {name: [o for o in outcomes if o.scenario == name] for name in SCENARIOS}
-    items = [(o, kind, x) for o in by["cavity_contraband"] for kind, x in o.contraband]
-    kinds = sorted({kind for _, kind, _ in items})
+    items = [(o, label, kind, x) for o in by["cavity_contraband"] for label, kind, x in o.contraband]
+    hit = [o.found(kind, x_m=x, volume_threshold_m3=thresholds.fill_volume_m3) for o, _, kind, x in items]
     found = {
-        kind: [o.found(k, x_m=x, volume_threshold_m3=thresholds.fill_volume_m3) for o, k, x in items if k == kind]
-        for kind in kinds
+        kind: [h for h, (_, _, k, _) in zip(hit, items, strict=True) if k == kind]
+        for kind in sorted({i[2] for i in items})
+    }
+    by_class = {
+        label: [h for h, (_, c, _, _) in zip(hit, items, strict=True) if c == label]
+        for label in sorted({i[1] for i in items})
     }
     return {
         "thresholds": asdict(thresholds),
@@ -203,7 +217,8 @@ def report(outcomes: list[PassageOutcome], thresholds: Thresholds) -> dict:
             sum(o.mismatch_true < o.mismatch_other for o in outcomes), len(outcomes)
         ),
         "cavity_items_found": {kind: _rate(sum(hits), len(hits)) for kind, hits in found.items()},
-        "cavity_items_found_all": _rate(sum(sum(h) for h in found.values()), sum(len(h) for h in found.values())),
+        "cavity_items_found_all": _rate(sum(hit), len(hit)),
+        "cavity_items_found_by_class": {label: _rate(sum(hits), len(hits)) for label, hits in by_class.items()},
         "ordinary_vehicles_flagged_cavity": _rate(
             sum(o.flagged(thresholds.fill_volume_m3) for o in by["ordinary"]), len(by["ordinary"])
         ),

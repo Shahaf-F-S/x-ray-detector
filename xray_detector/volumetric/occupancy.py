@@ -19,7 +19,7 @@ from xray_detector.cameras.camera import OCCUPANT_CAMERAS, CameraCapture, Camera
 from xray_detector.cameras.occupancy import CameraOccupantLocator, _closest_point
 from xray_detector.cameras.person_detection import PersonDetection, SimulatedPersonDetector
 from xray_detector.data.storage import SampleStore
-from xray_detector.scene.assets.vehicles import build_vehicle, model_from_id
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.volumetric.dataset import CLASSES
 from xray_detector.volumetric.evaluation import PassageResult

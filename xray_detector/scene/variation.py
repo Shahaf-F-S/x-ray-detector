@@ -72,7 +72,7 @@ def _shifted(solids: list[Solid], rng: np.random.Generator, sigma_m: float) -> l
     """Solids shifted by their assembly tolerance; nested solids move with their container."""
     roots = _containers(solids)
     offsets = {root: rng.normal(0.0, sigma_m, 3) for root in sorted(set(roots))}
-    return [replace(solid, center=solid.center + offsets[root]) for solid, root in zip(solids, roots)]
+    return [solid.translated(offsets[root]) for solid, root in zip(solids, roots)]
 
 
 def _containers(solids: list[Solid]) -> list[int]:

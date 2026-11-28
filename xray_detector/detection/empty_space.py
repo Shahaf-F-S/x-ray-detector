@@ -35,7 +35,7 @@ from xray_detector.detection.heavy_metal import HeavyMetalInspector, ScanAnalysi
 from xray_detector.detection.material import ViewAnalysis
 from xray_detector.detection.reference import REFERENCE_OPTIONS
 from xray_detector.scanner.geometry import ColumnGrid, FanGeometry, ScanView
-from xray_detector.scene.assets.vehicles import build_vehicle, model_from_id
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
 from xray_detector.scene.labels import ZoneKind
 from xray_detector.scene.objects import Zone
 
@@ -266,7 +266,7 @@ class EmptySpaceInspector:
         for zone in self.cavities(model_id):
             grid = CavityGrid.of(zone, self.settings.voxel_m)
             views = self._samples(
-                sample, model_id=model_id, zone=zone, grid=grid, analyses=analyses, person_boxes=person_boxes or {}
+                sample, model_id=model_id, grid=grid, analyses=analyses, person_boxes=person_boxes or {}
             )
             coverage[zone.name] = float(self._inspected(views).mean())
 
@@ -281,9 +281,7 @@ class EmptySpaceInspector:
         person_boxes: dict[ScanView, NDArray],
     ) -> EmptySpaceFinding | None:
         grid = CavityGrid.of(zone, self.settings.voxel_m)
-        views = self._samples(
-            sample, model_id=model_id, zone=zone, grid=grid, analyses=analyses, person_boxes=person_boxes
-        )
+        views = self._samples(sample, model_id=model_id, grid=grid, analyses=analyses, person_boxes=person_boxes)
         inspected = self._inspected(views)
         region = self._largest_region(self._long_enough(self._filled(views).reshape(grid.shape), grid))
 
@@ -304,7 +302,6 @@ class EmptySpaceInspector:
         self,
         sample: ScanSample,
         model_id: str,
-        zone: Zone,
         grid: CavityGrid,
         analyses: ScanAnalysis,
         person_boxes: dict[ScanView, NDArray],

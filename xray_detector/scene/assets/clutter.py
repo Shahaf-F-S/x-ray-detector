@@ -4,7 +4,14 @@ Confusers matter for a low false-alarm rate: tools and power drills resemble fir
 density, electronics with batteries and wires resemble IED components, grain sacks and bundled
 clothing resemble a human body's organic mass. Containers expose a free interior volume in which
 the randomizer may conceal a threat.
+
+Explosive look-alikes carry an explosive's material signature: organic goods whose effective atomic number (about
+7) and packed density lie among the explosives' and propellants' (sugar and flour in packs and sacks, cheese,
+chocolate, soap, candles, honey, ammonium nitrate fertiliser). Without them a detector could learn that any dense
+organic block is an explosive.
 """
+
+from typing import Final
 
 import numpy as np
 
@@ -28,6 +35,41 @@ Y_AXIS = np.array([0.0, 1.0, 0.0])
 Z_AXIS = np.array([0.0, 0.0, 1.0])
 PACKING_MARGIN = 0.004
 """Clearance [m] between items packed inside a container."""
+SACK_SHARE: Final = 0.25
+"""Share of sugar, flour and fertiliser variants that are one large sack (the others smaller packs)."""
+SUGAR_PACK_M: Final = (0.155, 0.095, 0.085)
+"""A 1 kg pack of granulated sugar."""
+SUGAR_SACK_M: Final = (0.62, 0.40, 0.14)
+"""A 25 kg woven sack of sugar."""
+FLOUR_PACK_M: Final = (0.16, 0.10, 0.11)
+FLOUR_SACK_M: Final = (0.75, 0.45, 0.13)
+"""A 25 kg paper sack of flour."""
+FERTILIZER_BAG_M: Final = (0.35, 0.22, 0.08)
+"""A 5 kg bag of ammonium nitrate prills."""
+FERTILIZER_SACK_M: Final = (0.62, 0.42, 0.12)
+"""A 25 kg woven sack."""
+PACK_WALL_M: Final = 0.0005
+SACK_WALL_M: Final = 0.0008
+MAX_PACKS: Final = (3, 2, 2)
+"""Most packs along x, y and z."""
+CHEESE_WHEEL_RADIUS_M: Final = (0.15, 0.20)
+CHEESE_WHEEL_HEIGHT_M: Final = (0.08, 0.12)
+CHEESE_WAX_M: Final = 0.002
+CHEESE_BLOCK_M: Final = (0.30, 0.10, 0.10)
+"""A 3 kg vacuum-packed block."""
+FILM_M: Final = 0.0002
+CARTON_M: Final = (0.28, 0.18, 0.10)
+"""A carton of chocolate bars or soap bars."""
+CARTON_WALL_M: Final = 0.001
+BAR_PACKING: Final = 0.85
+"""Volume share of a carton its bars fill."""
+CANDLE_M: Final = (0.035, 0.15)
+"""Radius and height of a pillar candle."""
+JAR_M: Final = (0.038, 0.11, 0.003)
+"""Radius, height and glass wall of a 500 g honey jar."""
+JAR_FILL: Final = 0.9
+MAX_ROWS: Final = (4, 3)
+"""Most candles or jars along x and y in their carton."""
 
 
 def _template(
@@ -363,3 +405,172 @@ def build_power_drill(variant: int, rng: np.random.Generator) -> AssetTemplate:
     solids += hollow_box((-0.02, 0, -0.10), (0.05, 0.045, 0.12), 0.003, Material.POLYPROPYLENE, grip_rotation)
     solids += filled_shell((-0.04, 0, -0.185), (0.11, 0.075, 0.05), 0.002, Material.POLYPROPYLENE, Material.LI_ION_CELL)
     return _template(ObjectKind.POWER_DRILL, variant, solids=solids)
+
+
+def _pack_grid(
+    size: np.ndarray, counts: tuple[int, int, int], contents: Material, wrapper: Material, wall: float
+) -> list[Solid]:
+    """Packs of `contents` in `wrapper` (filled shells of `size`) on a grid of `counts` along x, y and z, centred."""
+    solids: list[Solid] = []
+    pitch = np.asarray(size) + PACKING_MARGIN
+
+    for index in np.ndindex(*counts):
+        center = (np.array(index) - 0.5 * (np.array(counts) - 1)) * pitch
+        solids += filled_shell(center, size, wall, wrapper, contents)
+
+    return solids
+
+
+def _bulk_goods(
+    kind: ObjectKind, variant: int, contents: Material, pack: tuple, sack: tuple, sack_wrapper: Material
+) -> AssetTemplate:
+    """One large sack of a bulk good, or a few smaller packs of it."""
+    p = variant_rng(kind.value, variant)
+
+    if p.random() < SACK_SHARE:
+        solids = filled_shell((0, 0, 0), sack, SACK_WALL_M, sack_wrapper, contents)
+
+    else:
+        counts = tuple(int(p.integers(1, n + 1)) for n in MAX_PACKS)
+        solids = _pack_grid(np.array(pack), counts=counts, contents=contents, wrapper=Material.PAPER, wall=PACK_WALL_M)
+
+    return _template(kind, variant, solids=solids)
+
+
+def build_sugar(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    return _bulk_goods(
+        ObjectKind.SUGAR,
+        variant=variant,
+        contents=Material.SUGAR,
+        pack=SUGAR_PACK_M,
+        sack=SUGAR_SACK_M,
+        sack_wrapper=Material.POLYPROPYLENE,
+    )
+
+
+def build_flour(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    return _bulk_goods(
+        ObjectKind.FLOUR,
+        variant=variant,
+        contents=Material.FLOUR,
+        pack=FLOUR_PACK_M,
+        sack=FLOUR_SACK_M,
+        sack_wrapper=Material.PAPER,
+    )
+
+
+def build_fertilizer(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    """Ammonium nitrate fertiliser: ANFO's main ingredient without its fuel oil or a detonator."""
+    return _bulk_goods(
+        ObjectKind.FERTILIZER,
+        variant=variant,
+        contents=Material.AMMONIUM_NITRATE,
+        pack=FERTILIZER_BAG_M,
+        sack=FERTILIZER_SACK_M,
+        sack_wrapper=Material.POLYPROPYLENE,
+    )
+
+
+def build_cheese(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    """Wax-coated wheels stacked flat, or vacuum-packed blocks side by side."""
+    p = variant_rng(ObjectKind.CHEESE.value, variant)
+    solids: list[Solid] = []
+
+    if p.random() < 0.5:
+        radius, height = p.uniform(*CHEESE_WHEEL_RADIUS_M), p.uniform(*CHEESE_WHEEL_HEIGHT_M)
+
+        for i in range(int(p.integers(1, 3))):
+            center = np.array([0.0, 0.0, i * (height + PACKING_MARGIN)])
+            solids += [
+                cylinder_along(center, Z_AXIS, radius, height, Material.PARAFFIN_WAX),
+                cylinder_along(
+                    center,
+                    Z_AXIS,
+                    radius - CHEESE_WAX_M,
+                    height - 2 * CHEESE_WAX_M,
+                    Material.CHEESE,
+                    displaced=Material.PARAFFIN_WAX,
+                ),
+            ]
+
+    else:
+        counts = (1, int(p.integers(1, 5)), 1)
+        solids = _pack_grid(
+            np.array(CHEESE_BLOCK_M),
+            counts=counts,
+            contents=Material.CHEESE,
+            wrapper=Material.POLYPROPYLENE,
+            wall=FILM_M,
+        )
+
+    return _template(ObjectKind.CHEESE, variant, solids=solids)
+
+
+def _cartons_of_bars(kind: ObjectKind, variant: int, bars: Material) -> AssetTemplate:
+    """Cartons stacked flat, each filled with bars (chocolate, soap) to BAR_PACKING of its volume."""
+    p = variant_rng(kind.value, variant)
+    size = np.array(CARTON_M)
+    inner = size - 2 * CARTON_WALL_M
+    layer = np.array([inner[0], inner[1], BAR_PACKING * inner[2]])
+    solids: list[Solid] = []
+
+    for i in range(int(p.integers(1, 4))):
+        center = np.array([0.0, 0.0, i * (size[2] + PACKING_MARGIN)])
+        solids += hollow_box(center, size, CARTON_WALL_M, Material.PAPER)
+        solids.append(box(center - np.array([0.0, 0.0, 0.5 * (inner[2] - layer[2])]), layer, bars))
+
+    return _template(kind, variant, solids=solids)
+
+
+def build_chocolate(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    return _cartons_of_bars(ObjectKind.CHOCOLATE, variant, bars=Material.CHOCOLATE)
+
+
+def build_soap(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    return _cartons_of_bars(ObjectKind.SOAP, variant, bars=Material.SOAP)
+
+
+def _upright_grid(kind: ObjectKind, variant: int, radius: float, height: float) -> tuple[list[np.ndarray], np.ndarray]:
+    """Bottom centres of upright cylinders on a grid inside a carton, and the carton's size."""
+    p = variant_rng(kind.value, variant)
+    nx, ny = (int(p.integers(2, n + 1)) for n in MAX_ROWS)
+    pitch = 2 * radius + PACKING_MARGIN
+    size = np.array([nx * pitch, ny * pitch, height + 2 * PACKING_MARGIN]) + 2 * CARTON_WALL_M
+    centers = [
+        np.array([(i - 0.5 * (nx - 1)) * pitch, (j - 0.5 * (ny - 1)) * pitch, -0.5 * height])
+        for i in range(nx)
+        for j in range(ny)
+    ]
+    return centers, size
+
+
+def build_candles(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    """A carton of paraffin pillar candles."""
+    radius, height = CANDLE_M
+    bottoms, size = _upright_grid(ObjectKind.CANDLES, variant, radius=radius, height=height)
+    solids = hollow_box((0, 0, 0), size, CARTON_WALL_M, Material.PAPER)
+    solids += [
+        cylinder_along(b + np.array([0.0, 0.0, 0.5 * height]), Z_AXIS, radius, height, Material.PARAFFIN_WAX)
+        for b in bottoms
+    ]
+    return _template(ObjectKind.CANDLES, variant, solids=solids)
+
+
+def build_honey(variant: int, rng: np.random.Generator) -> AssetTemplate:
+    """A carton of glass jars of honey."""
+    radius, height, wall = JAR_M
+    bottoms, size = _upright_grid(ObjectKind.HONEY, variant, radius=radius, height=height)
+    solids = hollow_box((0, 0, 0), size, CARTON_WALL_M, Material.PAPER)
+
+    for bottom in bottoms:
+        solids += _bottle(
+            bottom + np.array([0.0, 0.0, 0.5 * height]),
+            radius=radius,
+            height=height,
+            shell=Material.GLASS,
+            liquid=Material.HONEY,
+            wall=wall,
+            fill=JAR_FILL,
+        )
+
+    return _template(ObjectKind.HONEY, variant, solids=solids)

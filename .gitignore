@@ -3,8 +3,10 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 # Generated datasets, training runs and renders (large; security-sensitive, spec section 7)
-data/
+
 runs/
 renders/
 outputs/
 records/
+# Third-party model downloads (large; their own licences)
+external/

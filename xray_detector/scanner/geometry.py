@@ -179,24 +179,3 @@ def row_to_lane_position(fan: FanGeometry, row: float | NDArray, reference: floa
 
     t = (reference - sy) / (y_line - sy)
     return sz + t * (z_line - sz)
-
-
-def project_region(
-    fan: FanGeometry, grid: ColumnGrid, lateral_offset_m: float, minimum: NDArray, maximum: NDArray, n_rows: int
-) -> tuple[slice, slice] | None:
-    """Pixel rows and columns covered by a vehicle-frame box (bounding rectangle of its projection).
-
-    Columns follow the box's extent along the vehicle; rows are the detector samples whose rays pass the
-    box's four corners in the scan plane (lane coordinates: y + lateral offset). None if outside the image.
-    """
-    first = int(np.floor(grid.column_of(minimum[0]) + 0.5))
-    last = int(np.ceil(grid.column_of(maximum[0]) + 0.5))
-    corners = [(y + lateral_offset_m, z) for y in (minimum[1], maximum[1]) for z in (minimum[2], maximum[2])]
-    rows = [fan.row_through(corner) for corner in corners]
-    columns = slice(max(first, 0), min(last, grid.n_columns))
-    row_slice = slice(max(min(rows), 0), min(max(rows) + 1, n_rows))
-
-    if columns.start >= columns.stop or row_slice.start >= row_slice.stop:
-        return None
-
-    return row_slice, columns

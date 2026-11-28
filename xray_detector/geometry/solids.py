@@ -77,6 +77,9 @@ class Solid:
     def with_displaced(self, material: Material) -> Solid:
         return replace(self, displaced=material)
 
+    def translated(self, offset: ArrayLike) -> Solid:
+        return replace(self, center=self.center + as_vector(offset))
+
     def aabb(self) -> AABB:
         """Exact axis-aligned bounds for boxes and ellipsoids, tight bounds for cylinders."""
         r = self.rotation

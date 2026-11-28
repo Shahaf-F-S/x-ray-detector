@@ -1,5 +1,6 @@
-"""Rigid transforms and analytic solids."""
+"""Rigid transforms, analytic solids and triangle-mesh solids."""
 
+from xray_detector.geometry.mesh import MeshSolid, SurfaceKind, TriangleMesh
 from xray_detector.geometry.solids import (
     AABB,
     ShapeKind,
@@ -17,6 +18,9 @@ from xray_detector.geometry.transform import Pose, rotation_from_euler, rotation
 
 __all__ = [
     "AABB",
+    "MeshSolid",
+    "SurfaceKind",
+    "TriangleMesh",
     "ShapeKind",
     "Solid",
     "bounds_of",

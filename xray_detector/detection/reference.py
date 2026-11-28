@@ -20,7 +20,8 @@ from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.motion import VehicleMotion
 from xray_detector.scanner.portal import Portal, PortalSpec, ScannerState
 from xray_detector.scanner.transmission import TubeState
-from xray_detector.scene.assets.vehicles import VehicleOptions, build_vehicle, model_from_id
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
+from xray_detector.scene.assets.vehicles import VehicleOptions
 from xray_detector.scene.objects import Scene
 
 MAX_CACHED_REFERENCES: Final = 128

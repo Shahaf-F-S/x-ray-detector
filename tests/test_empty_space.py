@@ -91,9 +91,7 @@ def test_from_above_a_door_cavity_is_exclusive_and_the_roof_liner_is_not(inspect
 
     for name in (DOOR, "roof_liner"):
         grid = CavityGrid.of(_zone(name), inspector.settings.voxel_m)
-        views = inspector._samples(
-            sample, model_id=MODEL, zone=_zone(name), grid=grid, analyses=analysis, person_boxes={}
-        )
+        views = inspector._samples(sample, model_id=MODEL, grid=grid, analyses=analysis, person_boxes={})
         shares[name] = float(views[ScanView.TRANSMISSION_TOP].exclusive.mean())
 
     assert shares[DOOR] > 0.3

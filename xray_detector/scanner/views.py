@@ -34,10 +34,9 @@ class DeviceScene:
         )
 
     def material_weights(self) -> torch.Tensor:
-        """(S, M): +1 for a solid's material, -1 for the material it displaces (air column zeroed)."""
-        n_materials = len(Material)
-        eye = torch.eye(n_materials, device=self.solids.device)
-        weights = eye[self.solids.material] - eye[self.solids.displaced]
+        """(S, M): path-length weight of each material in a solid (one for an analytic solid's material, the
+        mixture of a mesh part), minus one for the material it displaces (air column zeroed)."""
+        weights = self.solids.composition.clone()
         weights[:, Material.AIR] = 0.0
         return weights
 

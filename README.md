@@ -77,6 +77,95 @@ Results in simulation are only worth something if they carry over to real vehicl
   - A person whose head is above the window line but whom no camera sees is reported, as is a person the X-ray classes as concealed.
   - The simulator's untextured renders are not photographs, and the pretrained detector finds few people in them. The simulation therefore evaluates the fusion with the simulated person detector, which has realistic misses, false detections and box errors.
 
+## Real vehicles and anatomical people
+
+Scenes are made of real vehicles and anatomical people when their converted models are present (`external/converted/`); otherwise, as in the tests, of the procedural vehicles and phantoms. `RandomizationConfig.realism` forces either.
+
+**Vehicles: finite-element models of production vehicles** (crash-simulation models built by tearing down a real vehicle and scanning every part, validated against crash tests):
+
+| Model | Type | Source | Parts | Seats | Converted / reference mass |
+|---|---|---|---|---|---|
+| 2012 Toyota Camry | sedan | CCSA, George Mason University (FHWA) | 1,057 | 5 | 1,126 / 1,452 kg |
+| 2010 Toyota Yaris | sedan | CCSA (FHWA) | 919 | 5 | 866 / 1,078 kg |
+| 2015 Toyota Camry | sedan | CCSA (NHTSA) | 1,074 | 5 | 1,148 / 1,452 kg |
+| 2014 Honda Accord | sedan | NHTSA | 1,802 | 5 | 1,224 / 1,460 kg |
+| 2001 Ford Taurus | sedan | NCAC, George Washington University (NHTSA) | 779 | 5 | 1,366 / 1,515 kg |
+| 1996 Dodge Neon | sedan | NCAC (NHTSA) | 502 | 5 | 845 / 1,354 kg |
+| 2020 Nissan Rogue | SUV | CCSA (NHTSA) | 1,263 | 5 | 1,393 / 1,609 kg |
+| 2003 Ford Explorer | SUV | NCAC (NHTSA) | 914 | 5 | 1,807 / 2,040 kg |
+| 1997 Toyota RAV4 | SUV | NCAC (NHTSA) | 630 | 5 | 1,058 / 1,230 kg |
+| 2009 Toyota Venza | SUV | NCAC (NHTSA) | 1,267 | 5 | 1,169 / 1,805 kg |
+| 2014 Chevrolet Silverado 1500 | pickup | CCSA (FHWA) | 1,413 | 5 | 1,963 / 2,270 kg |
+| 2007 Chevrolet Silverado 1500 | pickup | NCAC (NHTSA) | 806 | 5 | 2,093 / 2,270 kg |
+| 2018 Ram 1500 Quad Cab | pickup | CCSA (FHWA) | 953 | 5 | 1,999 / 2,337 kg |
+| 2006 Ford F-250 Super Duty SuperCab | pickup | NCAC (NHTSA) | 796 | 2 | 2,532 / 2,700 kg |
+| 1997 Dodge Grand Caravan | van | NCAC (NHTSA) | 680 | 8 | 1,701 / 1,880 kg |
+| 1999 Ford Econoline | van | NCAC (NHTSA) | 534 | 5 | 1,973 / 2,540 kg |
+
+The reference mass is the test vehicle's from the model's documentation, or the production curb weight where the documentation gives none (Accord, Taurus, F-250, RAV4).
+
+- **Parts:** every part keeps its geometry (sheet metal as shells of their real gauge, solid elements as closed volumes) and its mass. Its chemistry is recognised from its name, stiffness and density: steels, cast iron, aluminium, glass, polymers, rubber, foam, fabric, and mixtures for tyres (rubber and steel belts), engines (aluminium and iron), transmissions, electric machines, lead-acid batteries and radiators. A component whose mass the model prescribes (the Accord's engine and transmission, drawn by their skins) fills its skin with that mass; a crushable foam or honeycomb denser than any real one (a mass-scaled crash element) keeps a physical density. Brackets, trays and supports are never taken for the component they hold, and tyres are found by name and stiffness (a spare tyre is not a road wheel). The missing mass is fluids, lumped masses and connectors.
+- **Seats and interior:** cushions and backs are found from the seat foam. A seat's H-point, backrest angle, footwell floor and knee room come from the surfaces around it. Each scene slides the front seats on their tracks and reclines their backs about the recliner hinge. Structural models lack some of their interior and borrow the Camry's, fitted at their own seat brackets, crossmembers, rear-seat frames or test instrumentation: front seats and rear bench for the 2014 and 2007 Silverado, Explorer, Venza, Caravan, Econoline, Neon and RAV4, front seats alone for the F-250 (its SuperCab rear is too short for a bench, so it stays free cabin space), the bench alone for the Accord; the cockpit module (instrument panel, steering column and wheel, radio, airbags) for the 2007 Silverado, Venza, Caravan, Econoline, F-250, Neon and RAV4, and only the steering column and wheel for the Explorer, which has its own dashboard. Models without some of their glass are glazed where their cabin would otherwise stay open: the Accord's side windows and the Venza's side and rear windows get 4 mm glass leaning from the door or tailgate to the roof.
+- **Free volumes:** from a 2 cm occupancy grid: the cabin, boot, cargo bay or pickup bed, closed cavities (doors, sills, roof, bumpers, dashboard, spare-wheel well), the space under the seats and the footwells. Objects settle on the actual floors and never enter the structure; heads keep clear of the measured ceiling.
+- **Fuel:** the tank's interior (enclosed by its shells, or between its bottom and top halves where they leave wide openings) is filled to each scene's fuel level (the Caravan, Accord and Neon models have no tank).
+
+**People: Anny bodies carrying the ICRP reference anatomy.**
+- **Body:** [Anny](https://github.com/naver/anny) (NAVER LABS, Apache 2.0, MakeHuman assets CC0) samples realistic bodies of any age, sex, height, weight and build (calibrated on WHO data); the catalogue keeps people of four and older. The skin is filled with a muscle-and-fat mixture whose fat share follows the body-fat estimate of the person's BMI, age and sex.
+- **Anatomy:** the ICRP Publication 145 adult mesh phantoms (male and female, from CT scans of real people) give the skeleton (cortical bone, spongiosa, marrow cavities), lungs, airways and sinuses, brain, heart, liver, kidneys, spleen, pancreas, stomach and bowel contents, bladder and teeth, each with its own density and calcium content. Anny is fitted to each phantom's skin (10 mm mean distance), every bone moves rigidly with its skeleton bone, and soft organs follow the skin's skinning. Any body in any pose carries them, kept inside its skin.
+- **Poses:** seated in the actual seat (trunk on the backrest, thighs on the cushion, knee bend so the feet reach the floor, children's legs hanging; hands on the wheel, lap, door armrest or a phone; head turn and tilt, sideways lean), or hidden (lying, curled up, crouched).
+
+**Weapons and explosives: 3-D models of real items** (a public-domain pack, binary FBX with PBR textures). Each model keeps the item's accurate outer shape part by part; conversion (`importers/threat_models.py`) gives every part a closed volume, its materials and the real item's mass:
+
+- **Size:** framed with its length along x and scaled to the real item's length.
+- **Materials by name:** magazines are steel with brass and lead cartridges, pins and levers steel, the M4's receiver aluminium.
+- **Metal and non-metal by texture:** where one mesh holds a receiver and its stock, the model's metallic texture splits it, triangle by triangle and then cell by cell. The non-metal regions become wood, polymer, or the explosive of a charge.
+- **Casings:** grenades, the pipe bomb and the mines are a casing of a given thickness (steel, or a polymer case) around their fill: Composition B, smoke mix, black powder, TNT, or C-4 with steel balls.
+- **Mass:** solid parts keep their natural density. Hollow metal parts (receivers, barrels with their bores, casings drawn thicker than they are) share one density scale so the item weighs what the real one does, up to the metal's own density.
+
+| Model | Kind | Materials | Converted / reference mass |
+|---|---|---|---|
+| AK-47 assault rifle | rifle | steel; wooden stock, handguards and grip; loaded magazine | 4.30 / 4.30 kg |
+| M4A1 carbine | rifle | aluminium receiver; steel barrel and rail; polymer stock and grip; loaded magazine | 3.40 / 3.40 kg |
+| Bolt-action rifle with telescopic sight | rifle | steel; aluminium scope; synthetic stock; loaded magazine | 4.87 / 5.00 kg |
+| Pump-action shotgun | rifle | steel; wooden stock and fore-end | 3.60 / 3.60 kg |
+| Suomi KP/-31 submachine gun, 71-round drum | rifle | steel; wooden stock; loaded drum | 7.00 / 7.00 kg |
+| M3 submachine gun | rifle | steel; loaded magazine | 4.60 / 4.60 kg |
+| Luger P08 pistol (magazine out) | handgun | steel; wooden grips | 0.80 / 0.80 kg |
+| Makarov PM pistol (magazine out) | handgun | steel; polymer grip | 0.63 / 0.66 kg |
+| Fragmentation grenade (M26 pattern) | grenade | 3 mm steel around 143 g of Composition B | 0.45 / 0.45 kg |
+| Stun grenade (M84 pattern) | grenade | perforated steel body | 0.24 / 0.24 kg |
+| Smoke grenade (M18 pattern) | grenade | steel can of smoke mix | 0.54 / 0.54 kg |
+| Model 24 stick grenade | grenade | steel head around an ammonium-nitrate filling; wooden handle | 0.59 / 0.60 kg |
+| Pipe bomb (three fills) | pipe bomb | 1.5-inch schedule-80 steel pipe and caps around black, smokeless or flash powder | 1.18–1.20 / 1.35 kg |
+| C-4 charge with detonator and timer | plastic explosive | C-4 (about two M112 blocks); aluminium detonator | 1.17 / 1.20 kg |
+| Anti-tank blast mine (TM-62M pattern) | landmine | steel can around 7.2 kg of TNT | 9.50 / 9.50 kg |
+| Directional mine (M18A1 Claymore pattern) | landmine | polymer case around C-4 and steel balls in epoxy | 1.36 / 1.58 kg |
+
+The reference mass is the real item's (a loaded long gun; a pistol without its magazine, which lies beside the gun in the file). The scoped rifle is generic, so its reference is that of a typical scoped bolt-action rifle. Where the converted mass falls short, the model's metal is thinner than the real item's even at full density: the pipe bomb's end caps take the pipe wall's thickness, and the claymore's case is drawn thin.
+
+- **Use in scenes:** in real scenes, 70 % of the weapons and explosives of a kind with models are these models, the rest the parametric builders' variants. Knives, loose magazines, ammunition boxes, ANFO, dynamite and TNT blocks stay parametric.
+- **Splits:** kinds with four or more models hold one out for validation and one for test, so the detector is scored on models it never trained on: rifles (scoped rifle, Suomi KP/-31) and grenades (smoke grenade, stun grenade). Handguns, the C-4 charge, the pipe bomb and the mines appear in every split.
+- **Landmines:** a kind of explosive (6 % of explosives). Its parametric builder makes a steel can of TNT with a fuze, or a directional mine.
+- **Gunpowder:** cartridges are brass cases around smokeless powder (a 9 mm case is 32 % brass and 27 % powder by volume, a 5.56 mm case 26 % and 57 %), and the converted magazines carry smokeless powder. Bulk powder is its own explosive kind (9 % of explosives): 1-lb and 8-lb jugs of smokeless powder and 1-lb flasks of black powder. Pipe bombs are filled with black, smokeless or flash powder; the downloaded pipe bomb is converted once per fill.
+- **Look-alikes** (23 % of cargo): sugar and flour (packs or 25 kg sacks), cheese (wax-coated wheels or blocks), chocolate, soap, candles, honey and ammonium-nitrate fertiliser. They share the explosives' material signature, so the detector cannot learn that any dense organic block is an explosive.
+
+**Material signatures** (`python -m xray_detector separability`, from the portal's spectra, detector layers and photon noise; [the table](reports/material_separability.md)): at 10 g/cm^2 behind 2 mm of steel, C-4, TNT, ANFO, dynamite and smokeless powder have the dual-energy ratio of food, sugar, honey, water and people (effective Z about 7; d' about 0.01 per pixel). No amount of averaging separates them by material alone: they are found by shape, density (top and side views together), wires and detonators, and where they are hidden. Black and flash powder carry potassium, sulfur and chlorine (effective Z about 14): a few pixels set them apart (d' 2.0 and 2.2 per pixel), and they are darker in backscatter (0.8 of water).
+
+
+**Tracing:** mesh parts are traced on the GPU with NVIDIA Warp (Apache 2.0): each part has its own bounding-volume hierarchy, shared by every scene, and a scene adds a small hierarchy over its placed parts. A shell adds thickness / |cos(incidence)|; the crossings of a closed part pair up into chords; a part may displace the tissue or material it is embedded in. Three converted vehicles stay loaded at once (a large one's hierarchies take about 0.75 GB of GPU memory), so a 6 GB GPU serves all thirteen.
+
+**Getting the models** (about 2.9 GB of downloads; each source's terms apply: CCSA and NHTSA ask to acknowledge them in publications; the ICRP files come with Publication 145; the weapons pack is CC0):
+- CCSA models: <https://www.ccsa.gmu.edu/models/> (Camry 2012 detailed v5a, Camry 2015 baseline v1, Yaris 2010 detailed v2j, Rogue 2020 v3, Silverado 2014 detailed v3a, Ram 1500 2018 detailed v3a);
+- NHTSA models: <https://www.nhtsa.gov/crash-simulation-vehicle-models> (Dodge Caravan, Ford Econoline, Honda Accord 2014 oblique-impact model with the updated passenger airbag, Ford Explorer 2003, Ford Taurus 2001, Ford F-250 2006, Dodge Neon 1996, Toyota RAV4 1997, Chevrolet Silverado 2007, Toyota Venza 2009 baseline);
+- ICRP Publication 145 supplemental material: <https://www.icrp.org/publication.asp?id=ICRP%20Publication%20145>;
+- weapons and explosives: 3DModelsCC0's free guns and explosives pack, <https://3dmodelscc0.itch.io/free-cc0-guns-explosives-pack> (no account: "Download Now", then "No thanks, just take me to the downloads"; `Guns&Explosives.rar`, 154 MB). Unpack it into `external/cc0-guns-explosives/` (`tar -xf Guns_Explosives.rar` with Windows' `tar`). The pack's nuclear bomb, Molotov cocktail and flare gun are not used.
+
+Unpack each into its own folder under `external/` (paths in `importers/fe_vehicle.py`), then convert them once (about 20 minutes; `--only vehicles threats anatomy` picks groups):
+
+```powershell
+python -m xray_detector import-models
+```
+
 ## Setup
 
 ```powershell
@@ -347,8 +436,9 @@ python tools/keyword_arguments.py --fix xray_detector tests demos tools
 | Module | Contents |
 |---|---|
 | `physics` | materials, xraylib coefficients, SpekPy spectra, dosimetry |
-| `geometry` | analytic solids and transforms |
-| `scene` | procedural vehicles, phantoms, threats, clutter, placement, domain randomization, vehicle-to-reference variation, asset splits |
+| `geometry` | analytic solids, triangle-mesh solids (shells and closed parts) and GPU mesh queries, transforms |
+| `importers` | LS-DYNA keyword reader, finite-element parts and vehicles, ICRP tissues, the anatomy rigged to Anny, binary FBX reader, weapon and explosive models |
+| `scene` | real vehicles and anatomical people, procedural vehicles and phantoms, threats, clutter, placement, domain randomization, vehicle-to-reference variation, asset splits |
 | `scanner` | GPU ray tracer, transmission and backscatter physics, detector effects, motion, portal and report |
 | `cameras` | stop and plate cameras, person detection (pretrained Keypoint R-CNN or a sensor model), triangulated seat assignment, scan-camera reconciliation, plate reading, make / model recognition |
 | `data` | samples, simulation, storage, generation, visualization |

@@ -161,7 +161,7 @@ def test_database_returns_the_recorded_inputs(sample, tmp_path):
         assert np.array_equal(loaded.cameras.frames[position].image, frame.image)
 
 
-def test_pipeline_inspects_and_records_a_passage(simulator, sample, portal_spec, cpu, tmp_path):
+def test_pipeline_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_path):
     heavy_metal = HeavyMetalInspector(portal_spec, cpu, offset_search=FAST_SEARCH)
 
     with InspectionDatabase(tmp_path / "records.sqlite") as database:

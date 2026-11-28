@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 from xray_detector.geometry import (
     Pose,
@@ -11,6 +12,7 @@ from xray_detector.geometry import (
     hollow_box,
     rotation_from_euler,
 )
+from xray_detector.geometry.mesh import MeshSolid, SurfaceKind, TriangleMesh
 from xray_detector.physics.materials import Material
 from xray_detector.scanner.tracing import (
     BackscatterReducer,
@@ -19,6 +21,7 @@ from xray_detector.scanner.tracing import (
     RayBundle,
     SolidTensors,
     _segment_cumsum,
+    default_device,
     trace,
 )
 
@@ -28,7 +31,7 @@ def _trace_lengths(solids, origins, directions, device):
     rays = RayBundle.from_numpy(np.asarray(origins, float), np.asarray(directions, float), device=device)
     reducer = PathLengthReducer(len(rays), torch.eye(len(solids), device=device))
     trace(rays, tensors, reducers=[reducer])
-    return reducer.result.numpy()
+    return reducer.result.cpu().numpy()
 
 
 def test_aabb_bounds_every_point_of_rotated_solids(rng):
@@ -155,3 +158,40 @@ def _water_backscatter(with_steel_plate: bool, device) -> float:
 def test_backscatter_is_attenuated_by_a_steel_plate_in_front(cpu):
     expected = _water_backscatter(False, cpu) * np.exp(-900.0 * 0.001)
     assert _water_backscatter(True, cpu) == pytest.approx(expected, rel=1e-3)
+
+
+def _mesh_box(size, kind, material, **kwargs) -> MeshSolid:
+    cube = trimesh.creation.box(extents=size)
+    return MeshSolid(TriangleMesh(cube.vertices, cube.faces), kind=kind, material=material, **kwargs)
+
+
+def test_mesh_parts_trace_like_the_solids_they_represent(rng):
+    device = default_device()
+    pose = Pose.from_euler((0.3, 0.1, -0.2), yaw=0.4, pitch=0.2, roll=-0.3)
+    size = (0.3, 0.5, 0.2)
+    analytic = box((0, 0, 0), size, Material.STEEL, rotation=np.eye(3)).transformed(pose)
+    closed = _mesh_box(size, kind=SurfaceKind.CLOSED, material=Material.STEEL).transformed(pose)
+    origins = np.column_stack([np.full(400, -2.0), rng.uniform(-0.4, 0.4, (400, 2))])
+    directions = np.tile([1.0, 0.0, 0.0], (400, 1)) + rng.normal(0.0, 0.05, (400, 3))
+    expected = _trace_lengths([analytic], origins, directions=directions, device=device)
+    traced = _trace_lengths([closed], origins, directions=directions, device=device)
+    assert (expected > 0).sum() > 50
+    assert np.allclose(traced, expected, atol=1e-5)
+    # A sheet crossed at incidence theta adds thickness / cos(theta) (two faces of a thin box: twice).
+    sheet = _mesh_box((0.4, 0.4, 0.001), kind=SurfaceKind.SHELL, material=Material.STEEL, thickness_m=0.002)
+    theta = 0.5
+    origin = np.array([[0.0, -1.0, -np.tan(theta)]])
+    direction = np.array([[0.0, np.cos(theta), np.sin(theta)]])
+    rotated = sheet.transformed(Pose.from_euler(pitch=0.0, roll=-np.pi / 2))
+    traced = _trace_lengths([rotated], origin, directions=direction, device=device)
+    assert traced[0, 0] == pytest.approx(2 * 0.002 / np.cos(theta), rel=1e-4)
+
+
+def test_mesh_parts_contain_their_interior_and_report_their_bounds(rng):
+    pose = Pose.from_euler((1.0, 2.0, 0.5), yaw=0.7)
+    part = _mesh_box((0.4, 0.2, 0.3), kind=SurfaceKind.CLOSED, material=Material.WATER).transformed(pose)
+    reference = box((0, 0, 0), (0.4, 0.2, 0.3), Material.WATER).transformed(pose)
+    points = rng.uniform(reference.aabb().minimum - 0.1, reference.aabb().maximum + 0.1, (5000, 3))
+    assert np.array_equal(part.contains(points), reference.contains(points))
+    assert np.allclose(part.aabb().minimum, reference.aabb().minimum, atol=1e-6)
+    assert part.volume() == pytest.approx(0.4 * 0.2 * 0.3, rel=1e-6)

@@ -126,8 +126,8 @@ class BackscatterSimulator:
             spec.fan, column_x=acquisition.true_x, lateral_offset_m=motion.lateral_offset_m, device=self.device
         )
         solids = scene.solids
-        delta_alpha = self.alpha[solids.material] - self.alpha[solids.displaced]
-        delta_kappa = self.kappa[solids.material] - self.kappa[solids.displaced]
+        delta_alpha = solids.composition @ self.alpha
+        delta_kappa = solids.composition @ self.kappa
         photons = torch.as_tensor(
             spec.photons_per_spot(tube_state.kv_offset) * (1.0 + tube_state.output_drift),
             dtype=torch.float32,

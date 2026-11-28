@@ -1,34 +1,45 @@
-"""Exact analytic ray tracing of analytic solids on a torch device (GPU when available).
+"""Exact ray tracing of analytic solids and triangle-mesh parts on a torch device (GPU when available).
 
 Algorithm
 ---------
 1. Rays are grouped in small consecutive chunks; one batched AABB test gives, for every chunk, the
-   solids whose bounding boxes overlap the volume swept by the chunk (culling).
+   analytic solids whose bounding boxes overlap the volume swept by the chunk (culling).
 2. The (ray, candidate solid) pairs are generated without Python loops and intersected in a few
    large batches (GPU-efficient); only pairs that actually hit are kept.
-3. Reducers turn the hit list (ray, solid, t_in, t_out) into sensor quantities with scatter-adds:
+3. Mesh parts are traced for the same rays (`geometry.mesh_queries`): a shell crossing becomes a slab of
+   thickness / |cos(incidence)| around the crossing, the crossings of a closed part pair up into chords.
+4. Reducers turn the hit list (ray, solid, t_in, t_out) into sensor quantities with scatter-adds:
    material path lengths, first hits, or the depth-ordered backscatter integral (segmented sort).
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Final, Protocol
 
 import numpy as np
 import torch
 from torch import Tensor
 
 from xray_detector.geometry import ShapeKind, Solid
+from xray_detector.geometry.mesh import GRAZING_PATH_LIMIT, MeshSolid, SurfaceKind
+from xray_detector.geometry.mesh_queries import Crossings, PlacedMeshes
+from xray_detector.physics.materials import Material
 
 _DIRECTION_EPSILON = 1e-12
 CULLING_CHUNK = 64
 """Rays per culling chunk (consecutive rays share one candidate list)."""
 MAX_PAIRS_PER_BATCH = 4_000_000
 """Upper bound of (ray, solid) pairs intersected at once (bounds device memory)."""
+MAX_MESH_RAYS_PER_BATCH: Final = 65_536
+"""Rays traced through mesh parts at once (bounds the crossing buffers)."""
 _EVENT_KEY_SCALE = 1e4
 """Sort key = ray index x scale + distance; distances in a portal are far below this many metres."""
+_DUPLICATE_CROSSING_M: Final = 1e-6
+"""Crossings of one part closer than this along a ray are one crossing (a ray through a shared edge)."""
 NO_HIT = -2
 """First-hit owner index for rays that hit nothing."""
+
+AnySolid = Solid | MeshSolid
 
 
 def default_device() -> torch.device:
@@ -36,41 +47,109 @@ def default_device() -> torch.device:
 
 
 @dataclass
-class SolidTensors:
-    """Struct-of-arrays view of a list of solids on a device."""
+class AnalyticTensors:
+    """Geometry of the analytic solids of a scene (struct of arrays); `index` is each one's scene solid index."""
 
+    index: Tensor
     shape: Tensor
     center: Tensor
     rotation: Tensor
     half: Tensor
-    material: Tensor
-    displaced: Tensor
-    owner: Tensor
     lower: Tensor
     upper: Tensor
 
+    def __len__(self) -> int:
+        return int(self.index.shape[0])
+
+
+@dataclass
+class MeshTensors:
+    """The mesh parts of a scene: their ray-query structure and, per part, scene index, kind and thickness."""
+
+    placed: PlacedMeshes
+    index: Tensor
+    closed: Tensor
+    thickness: Tensor
+
+
+@dataclass
+class SolidTensors:
+    """Per-solid attributes of a scene on a device (analytic solids and mesh parts share one index space)."""
+
+    material: Tensor
+    displaced: Tensor
+    owner: Tensor
+    composition: Tensor
+    """(S, n_materials) path-length weight of each material column, minus one in the displaced column."""
+    analytic: AnalyticTensors
+    meshes: MeshTensors | None
+
     @classmethod
-    def from_solids(cls, solids: Sequence[Solid], owners: np.ndarray, device: torch.device) -> SolidTensors:
-        bounds = [s.aabb() for s in solids]
+    def from_solids(cls, solids: Sequence[AnySolid], owners: np.ndarray, device: torch.device) -> SolidTensors:
         as_tensor = lambda a, dtype=torch.float32: torch.as_tensor(np.asarray(a), dtype=dtype, device=device)  # noqa: E731
+        analytic = [i for i, s in enumerate(solids) if isinstance(s, Solid)]
+        meshes = [i for i, s in enumerate(solids) if isinstance(s, MeshSolid)]
         return cls(
-            shape=as_tensor([int(s.shape) for s in solids], torch.int64),
-            center=as_tensor([s.center for s in solids]),
-            rotation=as_tensor([s.rotation for s in solids]),
-            half=as_tensor([s.half_extents for s in solids]),
-            material=as_tensor([int(s.material) for s in solids], torch.int64),
-            displaced=as_tensor([int(s.displaced) for s in solids], torch.int64),
-            owner=as_tensor(owners, torch.int64),
-            lower=as_tensor([b.minimum for b in bounds]),
-            upper=as_tensor([b.maximum for b in bounds]),
+            material=as_tensor([int(s.material) for s in solids], torch.int64).reshape(-1),
+            displaced=as_tensor([int(s.displaced) for s in solids], torch.int64).reshape(-1),
+            owner=as_tensor(owners, torch.int64).reshape(-1),
+            composition=as_tensor(_composition(solids)),
+            analytic=_analytic_tensors([solids[i] for i in analytic], index=analytic, device=device),
+            meshes=_mesh_tensors([solids[i] for i in meshes], index=meshes, device=device) if meshes else None,
         )
 
     def __len__(self) -> int:
-        return int(self.shape.shape[0])
+        return int(self.material.shape[0])
 
     @property
     def device(self) -> torch.device:
-        return self.center.device
+        return self.material.device
+
+
+def _composition(solids: Sequence[AnySolid]) -> np.ndarray:
+    weights = np.zeros((len(solids), len(Material)), dtype=np.float32)
+
+    for row, solid in enumerate(solids):
+        parts = solid.composition() if isinstance(solid, MeshSolid) else ((solid.material, 1.0),)
+
+        for material, weight in parts:
+            weights[row, material] += weight
+
+        weights[row, solid.displaced] -= 1.0
+
+    return weights
+
+
+def _analytic_tensors(solids: list[Solid], index: list[int], device: torch.device) -> AnalyticTensors:
+    bounds = [s.aabb() for s in solids]
+    as_tensor = lambda a, dtype=torch.float32: torch.as_tensor(np.asarray(a), dtype=dtype, device=device)  # noqa: E731
+    return AnalyticTensors(
+        index=as_tensor(index, torch.int64).reshape(-1),
+        shape=as_tensor([int(s.shape) for s in solids], torch.int64).reshape(-1),
+        center=as_tensor([s.center for s in solids]).reshape(-1, 3),
+        rotation=as_tensor([s.rotation for s in solids]).reshape(-1, 3, 3),
+        half=as_tensor([s.half_extents for s in solids]).reshape(-1, 3),
+        lower=as_tensor([b.minimum for b in bounds]).reshape(-1, 3),
+        upper=as_tensor([b.maximum for b in bounds]).reshape(-1, 3),
+    )
+
+
+def _mesh_tensors(parts: list[MeshSolid], index: list[int], device: torch.device) -> MeshTensors:
+    bounds = [p.aabb() for p in parts]
+    placed = PlacedMeshes(
+        [p.mesh for p in parts],
+        rotations=np.stack([p.pose.rotation for p in parts]),
+        translations=np.stack([p.pose.translation for p in parts]),
+        lower=np.stack([b.minimum for b in bounds]),
+        upper=np.stack([b.maximum for b in bounds]),
+        device=device,
+    )
+    return MeshTensors(
+        placed=placed,
+        index=torch.as_tensor(index, dtype=torch.int64, device=device),
+        closed=torch.as_tensor([p.kind == SurfaceKind.CLOSED for p in parts], device=device),
+        thickness=torch.as_tensor([p.thickness_m for p in parts], dtype=torch.float32, device=device),
+    )
 
 
 @dataclass
@@ -141,8 +220,10 @@ def _unit_quadric(o: Tensor, d: Tensor) -> tuple[Tensor, Tensor]:
     return t0, t1
 
 
-def intersect_pairs(origins: Tensor, directions: Tensor, solids: SolidTensors, solid: Tensor) -> tuple[Tensor, Tensor]:
-    """Entry / exit distances for paired rays and solids (P,); misses give t_out <= t_in."""
+def intersect_pairs(
+    origins: Tensor, directions: Tensor, solids: AnalyticTensors, solid: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Entry / exit distances for paired rays and analytic solids (P,); misses give t_out <= t_in."""
     rotation, half = solids.rotation[solid], solids.half[solid]
     # Row-vector times 3x3 per pair; explicit multiply-sum is far faster than batched einsum here.
     o = ((origins - solids.center[solid])[:, :, None] * rotation).sum(1) / half
@@ -160,7 +241,7 @@ def intersect_pairs(origins: Tensor, directions: Tensor, solids: SolidTensors, s
     return t_in, t_out
 
 
-def _chunk_overlaps(origins: Tensor, directions: Tensor, solids: SolidTensors, chunk_size: int) -> Tensor:
+def _chunk_overlaps(origins: Tensor, directions: Tensor, solids: AnalyticTensors, chunk_size: int) -> Tensor:
     """(n_chunks, S) bool: solid AABB overlaps the volume swept by the chunk's rays inside the scene box."""
     scene_lo, scene_hi = solids.lower.amin(0) - 1e-3, solids.upper.amax(0) + 1e-3
     center, half = (scene_lo + scene_hi) / 2, (scene_hi - scene_lo) / 2
@@ -180,12 +261,13 @@ def _chunk_overlaps(origins: Tensor, directions: Tensor, solids: SolidTensors, c
     return torch.all((solids.lower[None] <= ray_hi[:, None]) & (solids.upper[None] >= ray_lo[:, None]), dim=-1)
 
 
-def _batches(pairs_per_chunk: np.ndarray, max_pairs: int) -> list[tuple[int, int]]:
-    """Split consecutive chunks into [start, stop) groups of at most `max_pairs` pairs (whole chunks)."""
+def _batches(pairs_per_chunk: np.ndarray, max_pairs: int, max_chunks: int) -> list[tuple[int, int]]:
+    """Split consecutive chunks into [start, stop) groups of at most `max_pairs` pairs and `max_chunks` chunks
+    (whole chunks)."""
     groups, start, total = [], 0, 0
 
     for chunk, pairs in enumerate(pairs_per_chunk):
-        if total + pairs > max_pairs and chunk > start:
+        if (total + pairs > max_pairs or chunk - start >= max_chunks) and chunk > start:
             groups.append((start, chunk))
             start, total = chunk, 0
 
@@ -193,6 +275,81 @@ def _batches(pairs_per_chunk: np.ndarray, max_pairs: int) -> list[tuple[int, int
 
     groups.append((start, len(pairs_per_chunk)))
     return groups
+
+
+def _no_hits(device: torch.device) -> Hits:
+    empty = torch.zeros(0, device=device)
+    return Hits(ray=empty.long(), solid=empty.long(), t_in=empty, t_out=empty)
+
+
+def _concatenated(first: Hits, second: Hits) -> Hits:
+    return Hits(
+        ray=torch.cat([first.ray, second.ray]),
+        solid=torch.cat([first.solid, second.solid]),
+        t_in=torch.cat([first.t_in, second.t_in]),
+        t_out=torch.cat([first.t_out, second.t_out]),
+    )
+
+
+def _analytic_hits(rays: RayBundle, solids: AnalyticTensors, rows: Tensor, chunk_size: int) -> Hits:
+    """Hits of the (chunk, analytic solid) candidate rows, with scene solid indices."""
+    offsets = torch.arange(chunk_size, device=rays.origins.device)
+    ray = (rows[:, 0:1] * chunk_size + offsets[None]).reshape(-1)
+    solid = rows[:, 1:2].expand(-1, chunk_size).reshape(-1)
+    valid = ray < len(rays)
+    ray, solid = ray[valid], solid[valid]
+    t_in, t_out = intersect_pairs(rays.origins[ray], directions=rays.directions[ray], solids=solids, solid=solid)
+    hit = t_out > t_in
+    return Hits(ray=ray[hit], solid=solids.index[solid[hit]], t_in=t_in[hit], t_out=t_out[hit])
+
+
+def mesh_hits(rays: RayBundle, meshes: MeshTensors, start: int, stop: int) -> Hits:
+    """Hits of rays [start, stop) with the mesh parts: shell slabs and paired chords of closed parts."""
+    crossings = meshes.placed.crossings(
+        rays.origins[start:stop], directions=rays.directions[start:stop], first_ray=start
+    )
+    closed = meshes.closed[crossings.part]
+    return _concatenated(
+        _shell_hits(crossings, meshes=meshes, keep=~closed), _closed_hits(crossings, meshes=meshes, keep=closed)
+    )
+
+
+def _shell_hits(crossings: Crossings, meshes: MeshTensors, keep: Tensor) -> Hits:
+    part, distance = crossings.part[keep], crossings.distance[keep]
+    thickness = meshes.thickness[part]
+    half_path = 0.5 * torch.minimum(
+        thickness / crossings.cosine[keep].abs().clamp_min(_DIRECTION_EPSILON), GRAZING_PATH_LIMIT * thickness
+    )
+    return Hits(
+        ray=crossings.ray[keep],
+        solid=meshes.index[part],
+        t_in=(distance - half_path).clamp_min(0.0),
+        t_out=distance + half_path,
+    )
+
+
+def _closed_hits(crossings: Crossings, meshes: MeshTensors, keep: Tensor) -> Hits:
+    """Crossings of each (ray, closed part) sorted along the ray and paired in order (even-odd rule)."""
+    ray, part, distance = crossings.ray[keep], crossings.part[keep], crossings.distance[keep]
+
+    if ray.numel() == 0:
+        return _no_hits(distance.device)
+
+    order = torch.argsort(distance, stable=True)
+    ray, part, distance = ray[order], part[order], distance[order]
+    order = torch.argsort(ray * len(meshes.index) + part, stable=True)
+    ray, part, distance = ray[order], part[order], distance[order]
+    group = torch.ones_like(ray, dtype=torch.bool)
+    group[1:] = (ray[1:] != ray[:-1]) | (part[1:] != part[:-1])
+    distinct = group.clone()
+    distinct[1:] |= (distance[1:] - distance[:-1]) > _DUPLICATE_CROSSING_M
+    ray, part, distance, group = ray[distinct], part[distinct], distance[distinct], group[distinct]
+    index = torch.arange(len(ray), device=ray.device)
+    rank = index - torch.cummax(torch.where(group, index, torch.zeros_like(index)), dim=0).values
+    entry = (rank % 2 == 0) & (index + 1 < len(ray))
+    entry &= ~torch.roll(group, -1)
+    exits = index[entry] + 1
+    return Hits(ray=ray[entry], solid=meshes.index[part[entry]], t_in=distance[entry], t_out=distance[exits])
 
 
 @torch.no_grad()
@@ -211,26 +368,35 @@ def trace(
     if len(solids) == 0 or len(rays) == 0:
         return
 
-    overlap = _chunk_overlaps(rays.origins, directions=rays.directions, solids=solids, chunk_size=chunk_size)
+    analytic, meshes = solids.analytic, solids.meshes
+    n_chunks = -(-len(rays) // chunk_size)
+
+    if len(analytic):
+        overlap = _chunk_overlaps(rays.origins, directions=rays.directions, solids=analytic, chunk_size=chunk_size)
+
+    else:
+        overlap = torch.zeros((n_chunks, 0), dtype=torch.bool, device=rays.origins.device)
+
     chunk_solid = torch.nonzero(overlap)  # (Q, 2), sorted by chunk
     candidates_per_chunk = overlap.sum(1).cpu().numpy()
-    pairs_per_chunk = candidates_per_chunk * chunk_size
     pair_starts = np.concatenate([[0], np.cumsum(candidates_per_chunk)])
-    offsets = torch.arange(chunk_size, device=rays.origins.device)
+    max_chunks = max(MAX_MESH_RAYS_PER_BATCH // chunk_size, 1) if meshes is not None else n_chunks
 
-    for first, stop in _batches(pairs_per_chunk, max_pairs):
+    for first, stop in _batches(candidates_per_chunk * chunk_size, max_pairs=max_pairs, max_chunks=max_chunks):
         rows = chunk_solid[pair_starts[first] : pair_starts[stop]]
+        hits = (
+            _analytic_hits(rays, analytic, rows=rows, chunk_size=chunk_size)
+            if rows.numel()
+            else _no_hits(rays.origins.device)
+        )
 
-        if rows.numel() == 0:
+        if meshes is not None:
+            hits = _concatenated(
+                hits, mesh_hits(rays, meshes=meshes, start=first * chunk_size, stop=min(stop * chunk_size, len(rays)))
+            )
+
+        if hits.ray.numel() == 0:
             continue
-
-        ray = (rows[:, 0:1] * chunk_size + offsets[None]).reshape(-1)
-        solid = rows[:, 1:2].expand(-1, chunk_size).reshape(-1)
-        valid = ray < len(rays)
-        ray, solid = ray[valid], solid[valid]
-        t_in, t_out = intersect_pairs(rays.origins[ray], directions=rays.directions[ray], solids=solids, solid=solid)
-        hit = t_out > t_in
-        hits = Hits(ray=ray[hit], solid=solid[hit], t_in=t_in[hit], t_out=t_out[hit])
 
         for reducer in reducers:
             reducer.accumulate(hits)

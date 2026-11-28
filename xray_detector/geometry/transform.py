@@ -66,9 +66,5 @@ class Pose:
         """Transform points of shape (..., 3)."""
         return np.asarray(points, dtype=np.float64) @ self.rotation.T + self.translation
 
-    def apply_direction(self, directions: ArrayLike) -> NDArray[np.float64]:
-        """Rotate direction vectors of shape (..., 3) (no translation)."""
-        return np.asarray(directions, dtype=np.float64) @ self.rotation.T
-
     def inverse(self) -> Pose:
         return Pose(self.rotation.T, -self.rotation.T @ self.translation)

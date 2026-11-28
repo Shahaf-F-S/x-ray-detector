@@ -123,14 +123,16 @@ class TransmissionSimulator:
             spec.fan, column_x=acquisition.true_x, lateral_offset_m=motion.lateral_offset_m, device=self.device
         )
         solids = scene.solids
-        reference_mu = (self.mu[solids.material] - self.mu[solids.displaced])[:, self.reference_bin]
+        reference_mu = solids.composition @ self.mu[:, self.reference_bin]
         weights = torch.cat(
             [scene.material_weights(), scene.object_weights(), scene.object_weights(reference_mu)], dim=1
         )
         reducer = PathLengthReducer(len(rays), weights)
         trace(rays, solids, reducers=[reducer])
         n_materials = len(Material)
-        attenuation = reducer.result[:, :n_materials] @ self.mu
+        # A ray's net path in a material is never negative (nested parts that disagree by a hair would otherwise
+        # give a gain).
+        attenuation = reducer.result[:, :n_materials].clamp_min(0.0) @ self.mu
         photons = self._photons(spec.spectrum(tube_state.kv_offset), 1.0 + tube_state.output_drift)
         moments = torch.as_tensor(
             np.stack([self.response * photons, self.response**2 * photons]), dtype=torch.float32, device=self.device

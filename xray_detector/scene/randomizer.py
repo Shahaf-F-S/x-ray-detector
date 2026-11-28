@@ -8,12 +8,25 @@ component so the model does not overfit to known hiding places.
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from enum import Enum
+from functools import cached_property
 
 import numpy as np
 
 from xray_detector.geometry import AABB, Pose, rotation_from_euler
+from xray_detector.scene.assets.anatomy import (
+    AnatomicalBody,
+    SeatGeometry,
+    anatomy_available,
+    build_anatomical_human,
+    head_top,
+    hidden_pose,
+    seated_hands,
+    seated_pose,
+)
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.assets.clutter import spread_blanket
+from xray_detector.scene.assets.fleet import build_vehicle
 from xray_detector.scene.assets.humans import (
     REFERENCE_STATURE,
     BodyShape,
@@ -24,6 +37,7 @@ from xray_detector.scene.assets.humans import (
 )
 from xray_detector.scene.assets.library import AssetLibrary
 from xray_detector.scene.assets.plates import front_plate, random_plate_text
+from xray_detector.scene.assets.real_vehicles import available_keys
 from xray_detector.scene.assets.shielding import LEAD_THICKNESS_RANGE_M, case_for, lead_sheet
 from xray_detector.scene.assets.vehicles import (
     Seat,
@@ -31,7 +45,6 @@ from xray_detector.scene.assets.vehicles import (
     Vehicle,
     VehicleOptions,
     VehicleType,
-    build_vehicle,
 )
 from xray_detector.scene.labels import DetectionClass, ObjectKind, ZoneKind
 from xray_detector.scene.objects import AssetTemplate, Scene, SceneObject, Zone
@@ -52,9 +65,11 @@ class ThreatRates:
 
     hidden_person: float = 0.30
     """Requested rate; about half of the requests fit somewhere, giving ~15 % of samples."""
-    weapon: float = 0.20
-    explosive: float = 0.15
-    additional_item: float = 0.30
+    weapon: float = 0.40
+    explosive: float = 0.35
+    """Weapons and explosives are the hardest classes (small, dense or organic among the vehicle's own parts), so
+    they appear often enough to learn them; about a quarter of the samples still carry no threat."""
+    additional_item: float = 0.40
     """Probability of one more item of the same class (geometric count)."""
     max_items_per_class: int = 3
 
@@ -71,6 +86,15 @@ class ShieldingRates:
     """Probability per scene of lead shielding with nothing behind it."""
 
 
+class Realism(Enum):
+    """Which vehicles and people scenes are made of."""
+
+    AUTO = "auto"
+    """Real vehicles and anatomical people when their converted models are present, procedural otherwise."""
+    REAL = "real"
+    PROCEDURAL = "procedural"
+
+
 @dataclass(frozen=True)
 class SeatingSpec:
     """How occupants sit: small per-passage deviations from the seat's design position, and head room."""
@@ -85,6 +109,11 @@ class SeatingSpec:
     """Recline beyond the backrest tried in turn when the head would touch the roof (tall occupants slouch)."""
     body_attempts: int = 3
     """Bodies tried for a seat before it stays empty."""
+    track_sigma_m: float = 0.035
+    """Front seat position on its track (real vehicles), 1 sigma from the model's design position."""
+    recline_sigma_rad: float = float(np.deg2rad(3.0))
+    """Front seat back recline beyond its design angle (real vehicles), 1 sigma."""
+    recline_limit_rad: float = float(np.deg2rad(10.0))
 
 
 @dataclass(frozen=True)
@@ -175,25 +204,42 @@ class RandomizationConfig:
     )
     explosive_kinds: Weights = field(
         default_factory=lambda: _frozen(
-            {ObjectKind.PLASTIC_EXPLOSIVE: 0.50, ObjectKind.PIPE_BOMB: 0.30, ObjectKind.ANFO_CHARGE: 0.20}
+            {
+                ObjectKind.PLASTIC_EXPLOSIVE: 0.28,
+                ObjectKind.PIPE_BOMB: 0.22,
+                ObjectKind.ANFO_CHARGE: 0.13,
+                ObjectKind.TNT_BLOCK: 0.11,
+                ObjectKind.DYNAMITE: 0.11,
+                ObjectKind.LANDMINE: 0.06,
+                ObjectKind.GUNPOWDER: 0.09,
+            }
         )
     )
     clutter_kinds: Weights = field(
         default_factory=lambda: _frozen(
             {
-                ObjectKind.SUITCASE: 0.16,
-                ObjectKind.BACKPACK: 0.14,
-                ObjectKind.TOOLBOX: 0.08,
-                ObjectKind.CAR_JACK: 0.05,
-                ObjectKind.WATER_PACK: 0.08,
-                ObjectKind.GROCERIES: 0.09,
-                ObjectKind.CHILD_SEAT: 0.04,
+                ObjectKind.SUITCASE: 0.12,
+                ObjectKind.BACKPACK: 0.11,
+                ObjectKind.TOOLBOX: 0.06,
+                ObjectKind.CAR_JACK: 0.04,
+                ObjectKind.WATER_PACK: 0.06,
+                ObjectKind.GROCERIES: 0.07,
+                ObjectKind.CHILD_SEAT: 0.03,
                 ObjectKind.GAS_CYLINDER: 0.03,
-                ObjectKind.GRAIN_SACK: 0.05,
-                ObjectKind.BOOKS: 0.07,
-                ObjectKind.BLANKET: 0.08,
-                ObjectKind.SUBWOOFER: 0.04,
-                ObjectKind.POWER_DRILL: 0.09,
+                ObjectKind.GRAIN_SACK: 0.04,
+                ObjectKind.BOOKS: 0.05,
+                ObjectKind.BLANKET: 0.06,
+                ObjectKind.SUBWOOFER: 0.03,
+                ObjectKind.POWER_DRILL: 0.07,
+                # Explosive look-alikes (23 %): dense organic goods with an explosive's effective atomic number.
+                ObjectKind.SUGAR: 0.04,
+                ObjectKind.FLOUR: 0.03,
+                ObjectKind.CHEESE: 0.03,
+                ObjectKind.CHOCOLATE: 0.03,
+                ObjectKind.SOAP: 0.03,
+                ObjectKind.CANDLES: 0.02,
+                ObjectKind.HONEY: 0.02,
+                ObjectKind.FERTILIZER: 0.03,
             }
         )
     )
@@ -218,6 +264,10 @@ class RandomizationConfig:
     """Registration number format: D = digit, L = letter, other characters literal."""
     person_attempts: int = 12
     seating: SeatingSpec = SeatingSpec()
+    realism: Realism = Realism.AUTO
+    real_threat_share: float = 0.7
+    """Share of weapons and explosives drawn from converted 3-D models (realistic scenes, kinds that have them);
+    the rest are parametric variants, which keep the shapes varied."""
     tall_driver_seat_shift: float = 0.40
     """Front seats slide back by this many metres per metre of stature above the reference."""
 
@@ -255,10 +305,20 @@ class SceneRandomizer:
     def for_split(cls, split: AssetSplit, config: RandomizationConfig | None = None) -> SceneRandomizer:
         return cls(config or RandomizationConfig(), AssetLibrary(split))
 
+    @cached_property
+    def realistic(self) -> bool:
+        """Whether scenes use real vehicles and anatomical people."""
+        present = bool(available_keys()) and anatomy_available()
+
+        if self.config.realism == Realism.REAL and not present:
+            raise RuntimeError("Real vehicles or the anatomy are not converted (python -m xray_detector import-models)")
+
+        return present and self.config.realism != Realism.PROCEDURAL
+
     def sample(self, rng: np.random.Generator) -> Scene:
         threat_counts = self._threat_counts(rng)
         vehicle = self._vehicle(rng, has_threat=any(threat_counts.values()))
-        builder = _SceneBuilder(self.config, library=self.library, vehicle=vehicle, rng=rng)
+        builder = _SceneBuilder(self.config, library=self.library, vehicle=vehicle, rng=rng, anatomical=self.realistic)
         builder.seat_driver()
         builder.add_hidden_persons(threat_counts[DetectionClass.HIDDEN_PERSON])
         builder.add_passengers()
@@ -296,12 +356,24 @@ class SceneRandomizer:
 
     def _vehicle(self, rng: np.random.Generator, has_threat: bool) -> Vehicle:
         c = self.config
-        model = self.library.vehicle_model(_choose(c.vehicle_types, rng), rng)
+
+        if self.realistic:
+            model = self.library.real_vehicle_model(c.vehicle_types, rng)
+
+        else:
+            model = self.library.vehicle_model(_choose(c.vehicle_types, rng), rng)
+
         p_false_floor = c.false_floor_given_threat if has_threat else c.benign_false_floor
+        seating = c.seating
+        recline = np.clip(
+            rng.normal(0.0, seating.recline_sigma_rad, 2), -seating.recline_limit_rad, seating.recline_limit_rad
+        )
         options = VehicleOptions(
             fuel_level=float(rng.uniform(0.05, 1.0)),
             spare_wheel=rng.random() < c.spare_wheel,
             false_floor=rng.random() < p_false_floor,
+            front_seat_track_m=tuple(float(t) for t in rng.normal(0.0, seating.track_sigma_m, 2)),
+            front_seat_recline_rad=tuple(float(r) for r in recline),
         )
         return build_vehicle(model, options)
 
@@ -310,11 +382,17 @@ class _SceneBuilder:
     """Stateful helper assembling one scene; placement order: driver, hidden persons, passengers, cargo, threats."""
 
     def __init__(
-        self, config: RandomizationConfig, library: AssetLibrary, vehicle: Vehicle, rng: np.random.Generator
+        self,
+        config: RandomizationConfig,
+        library: AssetLibrary,
+        vehicle: Vehicle,
+        rng: np.random.Generator,
+        anatomical: bool = False,
     ) -> None:
         self.c, self.library, self.vehicle, self.rng = config, library, vehicle, rng
+        self.anatomical = anatomical
         self.scene = Scene(vehicle)
-        self.placer = Placer(rng)
+        self.placer = Placer(rng, structure=vehicle.structure)
         self.occupied_seats: set[SeatPosition] = set()
 
     # ------------------------------------------------------------------ zones
@@ -353,18 +431,41 @@ class _SceneBuilder:
 
             for attempt in range(self.c.person_attempts):
                 child = attempt >= self.c.person_attempts // 2  # Fall back to smaller bodies.
-                shape = self.library.body_shape(self.rng, child=True if child else None)
                 pose = poses[self.rng.integers(len(poses))]
-                angles = sample_pose_angles(pose, self.rng)
-                template = build_human(shape, angles=angles, pose=pose, rng=self.rng)
-                person = self.placer.place(
-                    template, zone, OrientationMode.UPRIGHT_AXIS_ALIGNED, DetectionClass.HIDDEN_PERSON
-                )
+
+                if self.anatomical:
+                    person = self._hidden_anatomical(zone, kind=pose, child=child)
+
+                else:
+                    shape = self.library.body_shape(self.rng, child=True if child else None)
+                    angles = sample_pose_angles(pose, self.rng)
+                    template = build_human(shape, angles=angles, pose=pose, rng=self.rng)
+                    person = self.placer.place(
+                        template, zone, OrientationMode.UPRIGHT_AXIS_ALIGNED, DetectionClass.HIDDEN_PERSON
+                    )
 
                 if person is not None:
                     self.scene.objects.append(person)
                     self._cover_with_blanket(person, zone)
                     return
+
+    def _hidden_anatomical(self, zone: Zone, kind: HumanPose, child: bool) -> SceneObject | None:
+        """An anatomical body in a hiding pose: a place is searched with its skin alone, then the whole body (with
+        its organs, the same outline) is put there."""
+        body = self.library.anatomical_body(self.rng, child=True if child else None)
+        pose = hidden_pose(kind, rng=self.rng)
+        outline = build_anatomical_human(body, pose, organs=False)
+        found = self.placer.find_pose(outline, zone=zone, mode=OrientationMode.UPRIGHT_AXIS_ALIGNED)
+
+        if found is None:
+            return None
+
+        template = build_anatomical_human(body, pose)
+        person = SceneObject.place(
+            template, pose=found, label=DetectionClass.HIDDEN_PERSON, zone=zone.kind, host=zone.host
+        )
+        self.placer.reserve(person)
+        return person
 
     def _cover_with_blanket(self, person: SceneObject, zone: Zone) -> None:
         trunk_lid = self.vehicle.model.vehicle_type == VehicleType.SEDAN and zone.kind == ZoneKind.CARGO_AREA
@@ -434,7 +535,12 @@ class _SceneBuilder:
         occupant = None
 
         for _ in range(self.c.seating.body_attempts):
-            occupant = self._seated(seat, shape=self.library.body_shape(self.rng, child=child), squeeze=squeeze)
+            if self.anatomical:
+                body = self.library.anatomical_body(self.rng, child=child)
+                occupant = self._seated_anatomical(seat, body=body, squeeze=squeeze)
+
+            else:
+                occupant = self._seated(seat, shape=self.library.body_shape(self.rng, child=child), squeeze=squeeze)
 
             if occupant is not None:
                 break
@@ -481,17 +587,50 @@ class _SceneBuilder:
         pose = Pose(rotation_from_euler(yaw=self.rng.normal(0.0, spec.yaw_sigma_rad)), h_point)
         return SceneObject.place(template, pose=pose, label=DetectionClass.OCCUPANT, zone=ZoneKind.SEAT_SURFACE)
 
+    def _seated_anatomical(self, seat: Seat, body: AnatomicalBody, squeeze: bool) -> SceneObject | None:
+        """An anatomical body in `seat` (a little offset and turn), its trunk on the seat's backrest; reclined
+        further while its head would touch the ceiling, None when it still does."""
+        spec = self.c.seating
+        h_point = seat.h_point + self.rng.normal(0.0, spec.offset_sigma_m)
+        hands = seated_hands(
+            seat.is_driver, outboard_side=float(np.sign(seat.h_point[1])), crowded=squeeze, rng=self.rng
+        )
+        pose = None
+
+        for extra in spec.extra_recline_rad:
+            geometry = SeatGeometry(
+                backrest=self.vehicle.backrest_of(seat) + extra,
+                hip_above_floor=float(h_point[2] - seat.floor_z),
+                knee_room=float(seat.knee_room_x - h_point[0]),
+            )
+            candidate = seated_pose(body, seat=geometry, hands=hands, rng=self.rng)
+            top = h_point + head_top(body, candidate)
+
+            if self._ceiling(float(top[0]), float(top[1])) - float(top[2]) >= spec.head_clearance_m:
+                pose = candidate
+                break
+
+        if pose is None:
+            return None
+
+        template = build_anatomical_human(body, pose)
+
+        if squeeze and seat.h_point[1] != 0.0:
+            h_point[1] = self._squeezed_y(seat, template=template)
+
+        turn = Pose(rotation_from_euler(yaw=self.rng.normal(0.0, spec.yaw_sigma_rad)), h_point)
+        return SceneObject.place(template, pose=turn, label=DetectionClass.OCCUPANT, zone=ZoneKind.SEAT_SURFACE)
+
+    def _ceiling(self, x: float, y: float) -> float:
+        """Height of the cabin ceiling above (x, y), or the roof less a margin where nothing covers it."""
+        ceiling = self.vehicle.ceiling_z(x, y)
+        return ceiling if ceiling is not None else self.vehicle.model.height - NO_LINER_MARGIN_M
+
     def _head_room(self, template: AssetTemplate, h_point: np.ndarray) -> float:
         """Gap between the top of a seated body (its highest part, the head) and the roof liner above it."""
         top = max(template.solids, key=lambda s: s.aabb().maximum[2])
-        return self._ceiling_z(float(h_point[0] + top.center[0])) - float(h_point[2] + top.aabb().maximum[2])
-
-    def _ceiling_z(self, x: float) -> float:
-        """Height of the roof liner above `x` (the roof height less a margin where the liner does not reach)."""
-        liners = [
-            z for z in self.vehicle.zones_of(ZoneKind.ROOF_LINER) if z.region.minimum[0] <= x <= z.region.maximum[0]
-        ]
-        return min((z.region.minimum[2] for z in liners), default=self.vehicle.model.height - NO_LINER_MARGIN_M)
+        x, y = float(h_point[0] + top.center[0]), float(h_point[1] + top.center[1])
+        return self._ceiling(x, y) - float(h_point[2] + top.aabb().maximum[2])
 
     def _squeezed_y(self, seat: Seat, template: AssetTemplate) -> float:
         """Lateral hip position of an outboard passenger as close to the door trim as the body allows."""
@@ -535,7 +674,9 @@ class _SceneBuilder:
         kinds = self.c.weapon_kinds if label == DetectionClass.WEAPON else self.c.explosive_kinds
 
         for _ in range(count):
-            template = self.library.template(_choose(kinds, self.rng), self.rng)
+            template = self.library.template(
+                _choose(kinds, self.rng), self.rng, real_share=self.c.real_threat_share if self.anatomical else 0.0
+            )
             shielded = self.rng.random() < self.c.shielding.given_threat
 
             if (

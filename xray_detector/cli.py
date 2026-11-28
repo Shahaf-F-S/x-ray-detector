@@ -6,6 +6,7 @@ render    draw a stored or freshly simulated sample (all views, boxes, camera fr
 train     train one view's detector (on a stored dataset or on-the-fly simulation)
 evaluate  evaluate trained weights (Pd at fixed Pfa, ROC AUC, mAP, breakdowns, latency)
 evaluate-checks  calibrate the physics checks on validation passages, report them on held-out test passages
+separability     how well the portal's material signature tells explosives from look-alike goods
 inspect   run the lane pipeline on simulated passages and record them in the inspection database
 records   query the inspection database (plate, time, alarms), render a passage, purge old records
 view      browse stored datasets and the vehicle / body models in a local web viewer
@@ -17,8 +18,10 @@ import argparse
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from pathlib import Path
 
+import anny
 import numpy as np
 import torch
 
@@ -39,11 +42,18 @@ from xray_detector.detection.model import (
 )
 from xray_detector.detection.model_prior import ModelPriorProvider, ModelPriorSamples
 from xray_detector.detection.reference import ReferenceScans
+from xray_detector.detection.separability import DEFAULT_MASS_G_CM2, DEFAULT_STEEL_MM, compare, format_table, signatures
 from xray_detector.detection.training import Trainer, TrainingConfig, load_detector, make_loader
+from xray_detector.importers.anatomy_rig import Sex as AnatomySex
+from xray_detector.importers.anatomy_rig import rig_anatomy, write_rig
+from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES, donor_kits, import_vehicle, write_asset
+from xray_detector.importers.threat_models import THREAT_SOURCES, import_threat, write_threat
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scanner.report import portal_report
 from xray_detector.scene.assets.catalog import AssetSplit
+from xray_detector.scene.assets.real_threats import THREATS_FOLDER
+from xray_detector.scene.assets.real_vehicles import CONVERTED_FOLDER, EXTERNAL_ENV, external_root
 from xray_detector.system.alarms import REFERRALS, SECURITY_ALARMS, AlarmReason, Evidence
 from xray_detector.system.database import InspectionDatabase, PassageSummary
 from xray_detector.system.pipeline import InspectionPipeline, InspectionResult
@@ -178,6 +188,21 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
 
     if args.report:
         Path(args.report).write_text(json.dumps(report.__dict__, indent=2, default=str), encoding="utf-8")
+
+
+def cmd_separability(args: argparse.Namespace) -> None:
+    table = format_table(
+        compare(signatures(mass_g_cm2=args.mass, steel_m=args.steel_mm / 1000.0)),
+        mass_g_cm2=args.mass,
+        steel_mm=args.steel_mm,
+    )
+    print(table)
+
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(table + "\n", encoding="utf-8")
+        print(f"wrote {out}")
 
 
 def cmd_evaluate_checks(args: argparse.Namespace) -> None:
@@ -325,6 +350,70 @@ def cmd_evaluate_volume(args: argparse.Namespace) -> None:
         Path(args.report).write_text(text, encoding="utf-8")
 
 
+class ModelGroup(Enum):
+    """Groups of downloaded models that `import-models` converts."""
+
+    VEHICLES = "vehicles"
+    THREATS = "threats"
+    ANATOMY = "anatomy"
+
+
+def cmd_import_models(args: argparse.Namespace) -> None:
+    """Convert the downloaded models: every real vehicle (the first complete one lends seats and a cockpit to
+    structural models), the weapon and explosive models, and the reference anatomy rigged to Anny for both
+    sexes."""
+    external = Path(args.external) if args.external else external_root()
+    out = external / CONVERTED_FOLDER
+    groups = {ModelGroup(g) for g in args.only} if args.only else set(ModelGroup)
+
+    if ModelGroup.VEHICLES in groups:
+        _import_vehicles(external, out=out)
+
+    if ModelGroup.THREATS in groups:
+        _import_threats(external, out=out / THREATS_FOLDER)
+
+    if ModelGroup.ANATOMY in groups:
+        _import_anatomy(external, out=out)
+
+
+def _import_vehicles(external: Path, out: Path) -> None:
+    donor = None
+
+    for source in REAL_VEHICLE_SOURCES:
+        if not (external / source.deck).exists():
+            print(f"skipped {source.title}: {source.deck} not found under {external}")
+            continue
+
+        vehicle = import_vehicle(source, external=external, donor=donor)
+        donor = donor or donor_kits(vehicle.parts, seats=vehicle.geometry.seats)
+        write_asset(vehicle, folder=out)
+        print(f"{source.title}: {len(vehicle.parts)} parts, {len(vehicle.geometry.seats)} seats -> {out}")
+
+
+def _import_threats(external: Path, out: Path) -> None:
+    for source in THREAT_SOURCES:
+        if not (external / source.file).exists():
+            print(f"skipped {source.title}: {source.file} not found under {external}")
+            continue
+
+        threat = import_threat(source, external=external)
+        write_threat(threat, folder=out)
+        print(
+            f"{source.title}: {len(threat.parts)} parts, {threat.mass_kg:.2f} kg (real {source.mass_kg:.2f} kg), "
+            f"{max(threat.size_m) * 1000:.0f} mm -> {out}"
+        )
+
+
+def _import_anatomy(external: Path, out: Path) -> None:
+    model = anny.Anny()
+
+    for sex in AnatomySex:
+        rig = rig_anatomy(model, external=external, sex=sex)
+        print(
+            f"{sex.value} anatomy: {len(rig.organs)} organs, fit {rig.fit_error_m * 1000:.1f} mm -> {write_rig(rig, folder=out)}"
+        )
+
+
 def cmd_view(args: argparse.Namespace) -> None:
     serve(args.data, host=args.host, port=args.port, open_browser=not args.no_browser)
 
@@ -408,6 +497,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default="runs/checks")
     p.set_defaults(func=cmd_evaluate_checks)
 
+    p = sub.add_parser("separability", help="material signatures of explosives against look-alike goods")
+    p.add_argument("--mass", type=float, default=DEFAULT_MASS_G_CM2, help="material per area in a pixel [g/cm^2]")
+    p.add_argument("--steel-mm", type=float, default=DEFAULT_STEEL_MM, help="steel of the vehicle in front [mm]")
+    p.add_argument("--out", help="also write the table (Markdown)")
+    p.set_defaults(func=cmd_separability)
+
     p = sub.add_parser("inspect", help="inspect simulated passages and record them")
     _add_simulation_arguments(p)
     p.add_argument("--db", default=DEFAULT_DATABASE)
@@ -461,6 +556,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scale", type=float, default=1.0)
     p.add_argument("--device", default=None)
     p.set_defaults(func=cmd_evaluate_volume)
+
+    p = sub.add_parser("import-models", help="convert the downloaded vehicle and anatomy models (see README)")
+    p.add_argument("--external", help=f"downloaded models folder (default: ${EXTERNAL_ENV} or external/)")
+    p.add_argument("--only", nargs="*", choices=[g.value for g in ModelGroup], help="convert only these groups")
+    p.set_defaults(func=cmd_import_models)
 
     p = sub.add_parser("view", help="browse datasets and models in a local web viewer")
     p.add_argument(

@@ -13,6 +13,7 @@ import numpy as np
 from xray_detector.geometry import Solid
 from xray_detector.physics.materials import Material
 from xray_detector.scene.assets.catalog import AssetCatalog
+from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
 from xray_detector.scene.assets.humans import (
     HUMAN_FAMILY,
     HumanPose,
@@ -22,7 +23,7 @@ from xray_detector.scene.assets.humans import (
     sample_body_shape,
     sample_pose_angles,
 )
-from xray_detector.scene.assets.vehicles import VehicleOptions, VehicleType, build_vehicle, model_from_id
+from xray_detector.scene.assets.vehicles import VehicleOptions, VehicleType
 from xray_detector.scene.labels import DetectionClass
 
 MATERIAL_COLORS: Final = {

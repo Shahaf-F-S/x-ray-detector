@@ -19,9 +19,9 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from xray_detector.geometry import AABB, Pose, Solid
+from xray_detector.geometry import AABB, MeshSolid, Pose, Solid
 from xray_detector.scene.labels import ObjectKind
-from xray_detector.scene.objects import AssetTemplate, SceneObject, Zone
+from xray_detector.scene.objects import AssetTemplate, SceneObject, StructureGrid, Zone
 
 _CONTACT_GAP = 0.002
 """Vertical clearance [m] left between a placed object and its support."""
@@ -33,6 +33,10 @@ CONTACT_RESOLUTION_M: Final = 0.01
 """Point spacing of the test between overlapping parts. Parts that overlap by less (soft tissue, clothing)
 touch rather than collide."""
 MAX_CONTACT_POINTS_PER_AXIS: Final = 12
+STRUCTURE_PROBE_M: Final = 0.03
+"""Spacing of the points of an object's boxes tested against a real vehicle's structure."""
+MAX_PROBES_PER_AXIS: Final = 10
+MAX_SURFACE_PROBES: Final = 3000
 SOFT_CONTACT_M: Final = 0.01
 """Give of soft tissue and clothing per person where two people touch (shoulders three abreast): each body's parts
 are tested shrunk by this much against another person, never against a rigid object."""
@@ -153,11 +157,32 @@ class Footprint:
         return float(self.upper[inside, 2].max()) if inside.any() else None
 
 
-def _shrunk(part: Solid | None, margin: float) -> Solid | None:
-    if part is None or margin <= 0.0:
+def _shrunk(part: Solid | MeshSolid | None, margin: float) -> Solid | MeshSolid | None:
+    if part is None or margin <= 0.0 or isinstance(part, MeshSolid):
         return part
 
     return replace(part, half_extents=np.maximum(part.half_extents - margin, 0.25 * part.half_extents))
+
+
+def _box_points(shape: Footprint, spacing: float) -> NDArray[np.float64]:
+    """Points of a footprint tested against a vehicle's structure: a body's skin surface (its outline, not the
+    box around a curled or lying person), otherwise points filling every box at about `spacing` (at most
+    MAX_PROBES_PER_AXIS per axis)."""
+    meshes = [s for s in shape.solids or () if isinstance(s, MeshSolid)]
+
+    if meshes:
+        outline = max(meshes, key=lambda s: float(np.prod(s.aabb().size)))
+        return outline.world_vertices[:: max(len(outline.mesh.vertices) // MAX_SURFACE_PROBES, 1)]
+
+    points = []
+
+    for lower, upper in zip(shape.lower, shape.upper):
+        size = upper - lower
+        counts = np.clip(np.ceil(size / spacing), 2, MAX_PROBES_PER_AXIS).astype(int)
+        axes = [np.linspace(lower[k], upper[k], counts[k]) for k in range(3)]
+        points.append(np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3))
+
+    return np.concatenate(points)
 
 
 def _parts_intersect(part: Solid | None, other: Solid | None, lower: np.ndarray, upper: np.ndarray) -> bool:
@@ -186,6 +211,8 @@ class Placer:
     rng: np.random.Generator
     attempts: int = 30
     occupied: list[Footprint] = field(default_factory=list)
+    structure: StructureGrid | None = None
+    """A real vehicle's occupied cells: objects settle on its floors and stay out of its parts."""
 
     def reserve(self, placed: SceneObject) -> None:
         self.occupied.append(Footprint.of_object(placed))
@@ -244,6 +271,12 @@ class Placer:
             if top is not None:
                 support = max(support, top + _CONTACT_GAP)
 
+        if self.structure is not None:
+            support = self._settled(shape, center_xy=center_xy, support=support, top=region.maximum[2])
+
+            if support is None:
+                return None
+
         if support + size[2] > region.maximum[2]:
             return None
 
@@ -254,3 +287,21 @@ class Placer:
             return None
 
         return offset
+
+    def _settled(self, shape: Footprint, center_xy: np.ndarray, support: float, top: float) -> float | None:
+        """Lowest base height from `support` up at which the shape's boxes are clear of the vehicle's structure
+        (the object rests on the floor, a wheel arch or a ledge), or None if it never is below `top`."""
+        local = shape.bounds
+        cell = self.structure.cell_m
+        probes = _box_points(shape, spacing=STRUCTURE_PROBE_M)
+        base = support
+
+        while base + local.size[2] <= top:
+            offset = np.r_[center_xy, base + 0.5 * local.size[2]] - local.center
+
+            if not self.structure.blocked(probes + offset).any():
+                return base
+
+            base += cell
+
+        return None

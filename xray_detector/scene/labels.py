@@ -44,6 +44,10 @@ class ObjectKind(Enum):
     PLASTIC_EXPLOSIVE = "plastic_explosive"
     PIPE_BOMB = "pipe_bomb"
     ANFO_CHARGE = "anfo_charge"
+    TNT_BLOCK = "tnt_block"
+    DYNAMITE = "dynamite"
+    LANDMINE = "landmine"
+    GUNPOWDER = "gunpowder"
     # X-ray shielding
     LEAD_LINED_CASE = "lead_lined_case"
     LEAD_SHEET = "lead_sheet"
@@ -61,33 +65,17 @@ class ObjectKind(Enum):
     BLANKET = "blanket"
     SUBWOOFER = "subwoofer"
     POWER_DRILL = "power_drill"
+    # Explosive look-alikes: organic goods with an explosive's material signature
+    SUGAR = "sugar"
+    FLOUR = "flour"
+    CHEESE = "cheese"
+    CHOCOLATE = "chocolate"
+    SOAP = "soap"
+    CANDLES = "candles"
+    HONEY = "honey"
+    FERTILIZER = "fertilizer"
     # Vehicle identification
     LICENSE_PLATE = "license_plate"
-
-    @property
-    def threat_class(self) -> DetectionClass | None:
-        """Detection class of a threat kind, None for benign kinds (humans are labeled by placement)."""
-        return _THREAT_CLASS_OF_KIND.get(self)
-
-
-_THREAT_CLASS_OF_KIND = {
-    **{
-        k: DetectionClass.WEAPON
-        for k in (
-            ObjectKind.HANDGUN,
-            ObjectKind.RIFLE,
-            ObjectKind.KNIFE,
-            ObjectKind.GRENADE,
-            ObjectKind.MAGAZINE,
-            ObjectKind.AMMUNITION_BOX,
-        )
-    },
-    **{
-        k: DetectionClass.EXPLOSIVE
-        for k in (ObjectKind.PLASTIC_EXPLOSIVE, ObjectKind.PIPE_BOMB, ObjectKind.ANFO_CHARGE)
-    },
-    **{k: DetectionClass.HEAVY_METAL for k in (ObjectKind.LEAD_LINED_CASE, ObjectKind.LEAD_SHEET)},
-}
 
 
 class ZoneKind(Enum):
