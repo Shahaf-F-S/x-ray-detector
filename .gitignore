@@ -13,3 +13,4 @@ __pycache__/
 # Third-party model downloads (large; their own licences)
 /external/
 /backups/
+/.claude/
