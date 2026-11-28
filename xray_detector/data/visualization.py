@@ -6,7 +6,7 @@ encodes the transmitted intensity (dense = dark). Backscatter views are shown in
 (bright = strong scatter from low-Z material near the surface).
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -49,12 +49,7 @@ VIEW_HEIGHT_M: Final = {
 }
 """Approximate physical height covered by each view (for panel proportions)."""
 
-FINDING_COLOR: Final = "#fb923c"
-"""Physics-based findings (heavy metal, filled cavities), drawn dotted with their description."""
-
 Predictions = Mapping[ScanView, ViewBoxes]
-Findings = Mapping[ScanView, Sequence[tuple[tuple[float, float, float, float], str]]]
-"""Per view: (pixel box, text) of findings that are not detector classes."""
 
 
 def dual_energy_rgb(image: NDArray) -> NDArray:
@@ -97,24 +92,14 @@ def draw_boxes(ax, boxes: NDArray, labels: NDArray, scores: NDArray | None = Non
         ax.text(x0, y0 - 2, text, color=color, fontsize=6, va="bottom")
 
 
-def draw_findings(ax, findings: Sequence[tuple[tuple[float, float, float, float], str]]) -> None:
-    for (x0, y0, x1, y1), text in findings:
-        ax.add_patch(
-            Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, edgecolor=FINDING_COLOR, linewidth=1.4, linestyle=":")
-        )
-        ax.text(x0, y1 + 2, text, color=FINDING_COLOR, fontsize=6, va="top")
-
-
 def plot_sample(
     sample: ScanSample,
     views: list[ScanView] | None = None,
     predictions: Predictions | None = None,
     path: str | Path | None = None,
     include_difficult: bool = True,
-    findings: Findings | None = None,
 ):
-    """All (or the selected) views of a sample with ground truth (solid), predictions (dashed) and findings
-    (dotted)."""
+    """All (or the selected) views of a sample with ground truth (solid) and predictions (dashed)."""
     views = views or list(sample.views)
     heights = [VIEW_HEIGHT_M[v] for v in views]
     fig, axes = plt.subplots(
@@ -135,9 +120,6 @@ def plot_sample(
 
         if predictions and view in predictions:
             draw_boxes(ax, *predictions[view], dashed=True)
-
-        if findings and view in findings:
-            draw_findings(ax, findings[view])
 
         ax.set_title(
             f"{view.value}  {image.shape[1]}x{image.shape[2]} px, {image.column_pitch_m * 1e3:.0f} mm/column",

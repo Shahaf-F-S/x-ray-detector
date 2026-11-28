@@ -21,8 +21,9 @@ from xray_detector.cameras.vehicle_identification import (
     classifier_input,
     letterboxed_input,
     make_identifier,
+    zero_shot_names,
 )
-from xray_detector.cameras.vehicle_labels import models_by_label, open_vocabulary, read_vocabulary, vehicle_label
+from xray_detector.cameras.vehicle_labels import library_labels, open_vocabulary, read_vocabulary, vehicle_label
 from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES
 from xray_detector.physics.materials import Material
 from xray_detector.scanner.geometry import FanGeometry
@@ -77,15 +78,16 @@ def test_simulated_reader_cannot_read_a_tiny_plate(rng):
 def test_identifier_ranks_the_true_model_first_within_its_family(rng):
     identifier = SimulatedVehicleIdentifier(rng, SimulatedIdentifierSpec(accuracy=1.0, top_k=3))
     identification = identifier.identify(_capture("", model_id="vehicle_suv/012"))
-    assert identification.model_id == "vehicle_suv/012"
+    assert identification.label == vehicle_label("vehicle_suv/012") == identification.candidates[0][0]
     assert len(identification.candidates) == 3
-    assert all(model.startswith("vehicle_suv/") for model, _ in identification.candidates)
+    assert all(label.startswith("suv (procedural model") for label, _ in identification.candidates)
     scores = [score for _, score in identification.candidates]
     assert scores == sorted(scores, reverse=True)
 
 
 def test_identifier_without_ground_truth_returns_nothing(rng):
-    assert SimulatedVehicleIdentifier(rng).identify(_capture("", model_id="")).model_id is None
+    result = SimulatedVehicleIdentifier(rng).identify(_capture("", model_id=""))
+    assert result.label == "" and result.confidence == 0.0
 
 
 def test_rows_through_agrees_with_row_through_and_rejects_points_outside_the_fan():
@@ -153,10 +155,8 @@ class _Encoder:
 def test_every_library_model_has_one_label_shared_by_lookalikes():
     assert vehicle_label(CAMRY) == "2012 Toyota Camry"
     assert vehicle_label(VENZA) == vehicle_label(VENZA_LOTUS) == "2009 Toyota Venza"
-    assert models_by_label([CAMRY, VENZA, VENZA_LOTUS]) == {
-        "2012 Toyota Camry": [CAMRY],
-        "2009 Toyota Venza": [VENZA, VENZA_LOTUS],
-    }
+    labels = library_labels()
+    assert len(labels) == len(set(labels))  # Look-alikes are named once.
     assert all(source.recognition_label for source in REAL_VEHICLE_SOURCES)
     assert open_vocabulary(["2012 Toyota Camry"], names=["Toyota Camry", "Honda Civic", "Honda Civic"]) == [
         "Honda Civic"
@@ -164,27 +164,22 @@ def test_every_library_model_has_one_label_shared_by_lookalikes():
     assert "Tesla Model 3" in read_vocabulary()
 
 
-@pytest.mark.parametrize(
-    ("target", "model", "label"),
-    [("2009 Toyota Venza", VENZA, "2009 Toyota Venza"), ("Honda Civic", None, "Honda Civic")],
-)
-def test_the_zero_shot_identifier_names_library_and_other_vehicles(target, model, label):
+@pytest.mark.parametrize("target", ["2009 Toyota Venza", "Honda Civic"])
+def test_the_zero_shot_identifier_names_any_vehicle_of_its_vocabulary(target):
     names = ["2012 Toyota Camry", "2009 Toyota Venza", "Honda Civic"]
     identifier = ZeroShotVehicleIdentifier(
-        [CAMRY, VENZA, VENZA_LOTUS],
-        vocabulary=["Honda Civic"],
-        encoder=_Encoder(names, target=target),
-        device=torch.device("cpu"),
+        names + ["Honda Civic"], encoder=_Encoder(names, target=target), device=torch.device("cpu")
     )
     result = identifier.identify(_front_capture())
-    assert result.model_id == model and result.label == label
-    assert {c[0] for c in result.candidates} <= {CAMRY, VENZA, VENZA_LOTUS} and len(result.candidates) == 3
+    assert result.label == target and result.candidates[0] == (target, result.confidence)
+    assert [c[0] for c in result.candidates] != [] and {c[0] for c in result.candidates} <= set(names)
+    assert len(result.candidates) == 3  # Each name once, best first.
 
-    if model:  # Look-alike models share the label's score; the scan verification tells them apart.
-        assert result.candidates[0][1] == result.candidates[1][1] and {c[0] for c in result.candidates[:2]} == {
-            VENZA,
-            VENZA_LOTUS,
-        }
+
+def test_the_zero_shot_vocabulary_holds_the_library_and_the_open_names():
+    names = zero_shot_names()
+    assert set(library_labels()) <= set(names) and "Tesla Model 3" in names
+    assert zero_shot_names(library=False) == read_vocabulary()
 
 
 def test_letterboxing_keeps_the_whole_frame():
@@ -200,7 +195,8 @@ def test_the_classifier_reloads_from_its_run_and_names_with_the_labels(tmp_path)
     torch.save(classifier_network(2, pretrained=False).state_dict(), tmp_path / CLASSIFIER_WEIGHTS)
     (tmp_path / CLASSIFIER_MODEL_IDS).write_text(f"{CAMRY}\n{VENZA}\n", encoding="utf-8")
     result = ImageVehicleIdentifier.from_run(tmp_path, device=torch.device("cpu")).identify(_front_capture())
-    assert result.model_id in (CAMRY, VENZA) and result.label == vehicle_label(result.model_id)
+    assert result.label in (vehicle_label(CAMRY), vehicle_label(VENZA))
+    assert {c[0] for c in result.candidates} == {vehicle_label(CAMRY), vehicle_label(VENZA)}
     dataset = FrameDataset(np.full((2, 30, 48), 100, dtype=np.uint8), classes=np.array([0, 1]), augment=True)
     image, cls = dataset[1]
     assert image.shape == (3, 224, 224) and cls == 1
@@ -212,12 +208,12 @@ def test_identifiers_are_compared_on_the_same_terms(rng):
         "simulated",
         build=lambda: SimulatedVehicleIdentifier(rng),
         captures=[_front_capture(sedan), _front_capture(suv)],
+        library={vehicle_label(sedan)},
     )
     assert report.passages == 2 and 0.0 <= report.top1 <= report.topk <= 1.0
     assert report.parameters_m == 0.0 and report.ms_per_frame >= 0.0
     assert set(report.per_label_top1) == {vehicle_label(sedan), vehicle_label(suv)}
-    result = SimulatedVehicleIdentifier(rng).identify(_front_capture(sedan))
-    assert result.label == vehicle_label(result.model_id)
+    assert report.outside_library >= 0.5 * (report.top1 < 1.0)  # The SUV is not in this library.
 
     with pytest.raises(ValueError, match="train-identifier"):
         make_identifier(IdentifierKind.CLASSIFIER, rng=rng)

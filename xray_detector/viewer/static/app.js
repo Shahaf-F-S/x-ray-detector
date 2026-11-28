@@ -23,19 +23,12 @@ const MODES = [
   ["material", "Material"],
   ["high", "High kV"],
   ["low", "Low kV"],
-  ["reference", "Reference"],
-  ["residual", "Residual"],
-  ["cavities", "Cavities"],
 ];
-const PRIOR_MODES = new Set(["reference", "residual", "cavities"]);
 const MATERIAL_LEGEND = [["#e8922c", "Organic"], ["#4fbf6a", "Mixed / light metal"], ["#3b6fd8", "Steel and heavier"]];
 const MODE_LEGENDS = {
   material: MATERIAL_LEGEND,
   high: [["#f4f4f4", "Transparent"], ["#202020", "Dense"]],
   low: [["#f4f4f4", "Transparent"], ["#202020", "Dense"]],
-  reference: MATERIAL_LEGEND,
-  residual: [["#b2182b", "Material added to the empty model"], ["#2166ac", "Material missing from it"]],
-  cavities: [["#22d3ee", "The model's normally empty spaces"]],
 };
 const ZONE_COLORS = {
   cargo_area: "#f59e0b",
@@ -681,9 +674,8 @@ function renderSample() {
   const md = record.metadata;
   const views = Object.keys(record.views);
   if (!views.includes(state.view)) state.view = views[0];
-  const hasPrior = Boolean(record.priors && record.priors[state.view]);
   const transmission = state.view.startsWith("transmission");
-  if (!transmission || (PRIOR_MODES.has(state.mode) && !hasPrior)) state.mode = "material";
+  if (!transmission) state.mode = "material";
 
   const counts = {};
   for (const o of record.objects) counts[o.label] = (counts[o.label] || 0) + 1;
@@ -715,7 +707,7 @@ function renderSample() {
   );
   const toolbar = [
     views.length > 1 ? segmented(views.map((v) => [v, v.replace("_", " ")]), state.view, (v) => ((state.view = v), renderSample())) : null,
-    segmented(MODES, state.mode, (m) => ((state.mode = m), renderSample()), (m) => !transmission ? m !== "material" : PRIOR_MODES.has(m) && !hasPrior),
+    segmented(MODES, state.mode, (m) => ((state.mode = m), renderSample()), (m) => !transmission && m !== "material"),
     toggle("Boxes", state.showBoxes, (v) => ((state.showBoxes = v), drawBoxes())),
     toggle("Occupants", state.showOccupants, (v) => ((state.showOccupants = v), drawBoxes())),
     toggle("Labels", state.showLabels, (v) => ((state.showLabels = v), drawBoxes())),

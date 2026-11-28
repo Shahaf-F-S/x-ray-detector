@@ -2,10 +2,10 @@
 
 Three kinds of passage are simulated: benign traffic, contraband in a normally empty space of the vehicle (door,
 roof liner, dashboard, bumper, engine bay; half of it inside lead), and a hidden person. Each passage goes
-through plate reading, make / model recognition, scan-based model verification, the 3-D detector (with the
-verified model's prior), the heavy-metal and empty-space checks and the occupancy fusion with the stop cameras.
-Alarms and the complete inputs are recorded in a compressed SQLite database, which is then searched by plate
-(tolerating a misread) and one passage is re-analysed from its record.
+through the 3-D detector, which reads the scan alone, and the pipeline's add-ons: the occupancy fusion with the
+stop cameras, the plate reader and the vehicle identifier (simulated sensor models here). Alarms, the plate, the
+recognised vehicle and the complete inputs are recorded in a compressed SQLite database, which is then searched by
+plate (tolerating a misread) and one passage is re-analysed from its record.
 
 The detector is the ground-truth oracle unless trained weights are given, which isolates the rest of the lane.
 
@@ -20,12 +20,14 @@ from typing import Final
 import numpy as np
 import torch
 
+from xray_detector.cameras.person_detection import SimulatedPersonDetector
+from xray_detector.cameras.plate_reading import SimulatedPlateReader
+from xray_detector.cameras.vehicle_identification import SimulatedVehicleIdentifier
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.visualization import plot_sample
-from xray_detector.detection.empty_space import NORMALLY_EMPTY
 from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.assets.catalog import AssetSplit
-from xray_detector.scene.labels import DetectionClass, ZoneKind
+from xray_detector.scene.labels import NORMALLY_EMPTY, DetectionClass, ZoneKind
 from xray_detector.scene.randomizer import RandomizationConfig, ShieldingRates, ThreatRates
 from xray_detector.system.alarms import SECURITY_ALARMS
 from xray_detector.system.database import InspectionDatabase
@@ -33,7 +35,6 @@ from xray_detector.system.pipeline import InspectionPipeline, InspectionResult
 from xray_detector.volumetric.inference import GroundTruthDetector, PassageDetector, VolumeScanDetector
 
 SEED: Final = 11
-LITRES_PER_M3: Final = 1e3
 SCENARIOS: Final = {
     "benign": (
         RandomizationConfig(
@@ -68,28 +69,14 @@ SCENARIOS: Final = {
 
 def describe(result: InspectionResult) -> None:
     print(
-        f"  plate {result.plate.text} ({result.plate.confidence:.2f}), model {result.model_id} "
-        f"(verified: {result.verification.verified}, scan mismatch "
-        f"{min(result.verification.mismatch.values(), default=float('nan')):.2f})"
+        f"  plate {result.plate.text} ({result.plate.confidence:.2f}), vehicle {result.vehicle} "
+        f"({result.identification.confidence:.2f}), roof {result.roof_height_m:.2f} m"
     )
     print(
         f"  alarm: {[r.name for r in result.alarm] or 'none'}"
         f" -> {'SECONDARY INSPECTION' if result.secondary_inspection else 'REFER' if result.referred else 'clear'}"
-        f", evidence: {[e.name for e in result.evidence] or 'none'}"
     )
-
-    if result.detections is not None:
-        print("  " + result.detections.summary().replace("\n", "\n  "))
-
-    for cavity in result.filled_cavities:
-        print(
-            f"    filled {cavity.zone}: {cavity.material.value}, {cavity.volume_m3 * LITRES_PER_M3:.2f} L at "
-            f"x={cavity.center_m[0]:.2f} y={cavity.center_m[1]:+.2f} z={cavity.center_m[2]:.2f} m"
-            f"{' - POSSIBLE LEAD COVER' if cavity.possible_lead_cover else ''}"
-        )
-
-    for finding in result.heavy_metal:
-        print(f"    heavy metal ({finding.kind.value}) in {finding.view.value} at x={finding.x_m:.2f} m")
+    print("  " + result.detections.summary().replace("\n", "\n  "))
 
     if result.occupancy:
         unseen = sum(p.unseen for p in result.occupancy.persons)
@@ -97,9 +84,6 @@ def describe(result: InspectionResult) -> None:
             f"    occupancy: {len(result.occupancy.persons)} persons in the scan, {len(result.occupancy.heads)} heads "
             f"seen by the cameras, {unseen} unseen"
         )
-
-    if result.blind_cavities:
-        print(f"    not inspectable: {sorted(result.blind_cavities)}")
 
     print(f"  times: {', '.join(f'{k} {v:.2f}s' for k, v in result.timings_s.items())}")
 
@@ -133,13 +117,15 @@ def main() -> None:
     device = first.portal.device
 
     with InspectionDatabase(database_path) as database:
-        pipeline = InspectionPipeline.simulated(
-            portal,
+        rng = np.random.default_rng(SEED)
+        pipeline = InspectionPipeline(
+            detector_for(args.weights, report=args.report, device=device),
+            plate_reader=SimulatedPlateReader(rng),
+            identifier=SimulatedVehicleIdentifier(rng),
+            person_detector=SimulatedPersonDetector(rng),
             rig=first.rig,
-            rng=np.random.default_rng(SEED),
-            detector=detector_for(args.weights, report=args.report, device=device),
+            portal=portal,
             database=database,
-            device=device,
         )
         results = {}
 
@@ -156,12 +142,7 @@ def main() -> None:
             )
             results[name] = pipeline.inspect(sample)
             describe(results[name])
-            plot_sample(
-                sample,
-                predictions=results[name].view_boxes,
-                path=out / f"inspection_{name}.png",
-                findings=results[name].overlay(),
-            )
+            plot_sample(sample, predictions=results[name].view_boxes, path=out / f"inspection_{name}.png")
 
         stats = database.storage()
         print(
@@ -173,7 +154,7 @@ def main() -> None:
         misread = plate[:-1] + ("0" if plate[-1:] != "0" else "1")
         print(
             f"search '{misread}' (one character off): "
-            f"{[(p.passage_id, p.plate) for p in database.find_by_plate(misread, max_edits=1)]}"
+            f"{[(p.passage_id, p.plate, p.vehicle) for p in database.find_by_plate(misread, max_edits=1)]}"
         )
         print(f"secondary inspections: {[(p.passage_id, p.plate) for p in database.passages(alarm=SECURITY_ALARMS)]}")
 
@@ -184,7 +165,7 @@ def main() -> None:
             f"(recorded: {[r.name for r in database.passage(passage).alarm]})"
         )
 
-    print(f"\nfigures (ground truth solid, detections dashed, physics findings dotted) and {database_path} in {out}")
+    print(f"\nfigures (ground truth solid, detections dashed) and {database_path} in {out}")
 
 
 if __name__ == "__main__":

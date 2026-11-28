@@ -1,6 +1,7 @@
 """Label vocabulary: detection classes, fine-grained object kinds and concealment zones."""
 
 from enum import Enum, IntEnum
+from typing import Final
 
 
 class DetectionClass(IntEnum):
@@ -98,3 +99,18 @@ class ZoneKind(Enum):
     """Smuggling compartment between the original cargo floor and a raised false floor."""
     LUGGAGE = "luggage"
     """Inside a container carried as cargo (suitcase, backpack)."""
+
+
+NORMALLY_EMPTY: Final = frozenset(
+    {
+        ZoneKind.DOOR_CAVITY,
+        ZoneKind.ROOF_LINER,
+        ZoneKind.BUMPER,
+        ZoneKind.DASHBOARD,
+        ZoneKind.UNDER_FRONT_SEAT,
+        ZoneKind.UNDER_REAR_SEAT,
+        ZoneKind.ENGINE_BAY,
+    }
+)
+"""Zone kinds that are empty by design: the concealment places of scenes and the evaluation's breakdowns. Cargo
+areas, seats and footwells legitimately hold things, and the spare-wheel well holds varying equipment."""

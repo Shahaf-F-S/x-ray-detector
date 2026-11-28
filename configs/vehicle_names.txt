@@ -1,0 +1,177 @@
+# Open vocabulary of the zero-shot vehicle identifier: makes and models it can name besides the library's own
+# models. One name per line; edit freely. Names a library label already contains (e.g. "Toyota Camry" for
+# "2012 Toyota Camry") are left out automatically, so a library vehicle keeps its own label.
+
+# Toyota and Lexus
+Toyota Corolla
+Toyota Prius
+Toyota C-HR
+Toyota Highlander
+Toyota 4Runner
+Toyota Land Cruiser
+Toyota Tacoma
+Toyota Tundra
+Toyota Sienna
+Toyota Hilux
+Toyota Aygo
+Lexus RX
+Lexus NX
+Lexus ES
+# Honda
+Honda Civic
+Honda CR-V
+Honda HR-V
+Honda Pilot
+Honda Odyssey
+Honda Fit
+Honda Jazz
+# Nissan
+Nissan Altima
+Nissan Sentra
+Nissan Leaf
+Nissan Qashqai
+Nissan Juke
+Nissan Pathfinder
+Nissan Frontier
+Nissan Navara
+Nissan Micra
+# Mazda, Subaru, Mitsubishi, Suzuki
+Mazda 3
+Mazda 6
+Mazda CX-5
+Mazda CX-30
+Mazda MX-5
+Subaru Outback
+Subaru Forester
+Subaru Impreza
+Mitsubishi Outlander
+Mitsubishi Lancer
+Mitsubishi Pajero
+Suzuki Swift
+Suzuki Vitara
+# Hyundai and Kia
+Hyundai Elantra
+Hyundai Sonata
+Hyundai Tucson
+Hyundai Santa Fe
+Hyundai Kona
+Hyundai i10
+Hyundai i20
+Hyundai i30
+Hyundai Ioniq 5
+Kia Picanto
+Kia Rio
+Kia Ceed
+Kia Sportage
+Kia Sorento
+Kia Niro
+Kia EV6
+# Ford
+Ford Focus
+Ford Fiesta
+Ford Fusion
+Ford Mustang
+Ford Escape
+Ford Kuga
+Ford Edge
+Ford Expedition
+Ford Ranger
+Ford F-150
+Ford Transit
+Ford Mustang Mach-E
+# General Motors
+Chevrolet Malibu
+Chevrolet Cruze
+Chevrolet Spark
+Chevrolet Equinox
+Chevrolet Tahoe
+Chevrolet Suburban
+Chevrolet Colorado
+Chevrolet Bolt
+GMC Sierra
+GMC Yukon
+Cadillac Escalade
+Buick Enclave
+# Stellantis
+Jeep Wrangler
+Jeep Grand Cherokee
+Jeep Cherokee
+Jeep Compass
+Jeep Renegade
+Dodge Charger
+Dodge Challenger
+Dodge Durango
+Chrysler Pacifica
+Ram ProMaster
+Peugeot 208
+Peugeot 308
+Peugeot 3008
+Peugeot 5008
+Citroen C3
+Citroen C4
+Citroen Berlingo
+Fiat 500
+Fiat Panda
+Fiat Tipo
+Opel Corsa
+Opel Astra
+Opel Mokka
+# Volkswagen group
+Volkswagen Golf
+Volkswagen Polo
+Volkswagen Passat
+Volkswagen Jetta
+Volkswagen Tiguan
+Volkswagen Touareg
+Volkswagen T-Roc
+Volkswagen ID.4
+Volkswagen Transporter
+Audi A3
+Audi A4
+Audi A6
+Audi Q3
+Audi Q5
+Audi Q7
+Skoda Octavia
+Skoda Fabia
+Skoda Superb
+Skoda Kodiaq
+Seat Ibiza
+Seat Leon
+Porsche Cayenne
+# BMW and Mini
+BMW 1 Series
+BMW 3 Series
+BMW 5 Series
+BMW X1
+BMW X3
+BMW X5
+Mini Cooper
+# Mercedes-Benz
+Mercedes-Benz A-Class
+Mercedes-Benz C-Class
+Mercedes-Benz E-Class
+Mercedes-Benz GLC
+Mercedes-Benz GLE
+Mercedes-Benz Sprinter
+Mercedes-Benz Vito
+# Renault and Dacia
+Renault Clio
+Renault Megane
+Renault Captur
+Renault Kadjar
+Renault Kangoo
+Dacia Sandero
+Dacia Duster
+# Volvo, Land Rover and others
+Volvo XC40
+Volvo XC60
+Volvo XC90
+Land Rover Range Rover
+Land Rover Discovery
+Land Rover Defender
+Tesla Model 3
+Tesla Model Y
+Tesla Model S
+BYD Atto 3
+MG ZS

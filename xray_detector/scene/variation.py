@@ -1,15 +1,14 @@
-"""Differences between a scanned vehicle and its model's empty reference scan.
+"""Differences between vehicles of one model: no two scanned vehicles of a model are the same.
 
-A reference scan shows one vehicle of the model, empty, in a known state. The vehicles at the lane differ from
-it in ways that registration cannot fully remove:
+A converted model is one vehicle, empty, in a known state. The vehicles at the lane differ from it:
 * assembly tolerances: every part sits slightly differently (panel gaps, bracket and trim positions);
 * stance: the suspension compresses under the load, tyre pressure and spring ageing change the ride height,
   and uneven load pitches and rolls the body (a pitch is not an image shift: it moves rows by a different
   amount at each column);
-* accessories that the reference does not have: tow bars, roof rails, floor mats.
+* accessories that the model does not have: tow bars, roof rails, floor mats.
 
-Without this every simulated vehicle would match its reference exactly, and every reference-based check (and
-every network that receives the reference as input) would look better in simulation than at the lane. The
+Without this every simulated vehicle of a model would be identical, and the detector could learn the library's
+exact vehicles instead of what vehicles look like, and look better in simulation than at the lane. The
 magnitudes are engineering estimates (verify against repeated scans of real vehicles of one model).
 """
 

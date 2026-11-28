@@ -213,8 +213,7 @@ def describe_report(report: dict) -> str:
     detection = report.get("detection", report)  # A test report, or a per-epoch validation report.
     rates = OPERATING_FALSE_ALARM_RATES
     lines = [
-        f"3-D detector on {detection['passages']} passages ({detection['seconds_per_passage']:.2f} s per passage), "
-        f"{report.get('unrecognized_share', 0.0) * PERCENT:g} % of them as unrecognized vehicles (no model prior)",
+        f"3-D detector on {detection['passages']} passages ({detection['seconds_per_passage']:.2f} s per passage)",
         "",
         "Does the vehicle carry it? (per passage; Pd = share of the vehicles carrying the class that are flagged",
         "when the score threshold is set so that the given share of vehicles without it is flagged)",

@@ -25,7 +25,7 @@ MIN_VISIBILITY: Final = {Modality.TRANSMISSION: 0.03, Modality.BACKSCATTER: 0.15
 
 ViewBoxes = tuple[NDArray[np.float32], NDArray[np.int64], NDArray[np.float32]]
 """Boxes in one view: (boxes (N, 4) in pixel-edge coordinates, labels (N,) as `DetectionClass` values, scores (N,)).
-Labels and predictions are drawn with it, and the physics checks take the detected persons' boxes in it."""
+Labels and the detector's findings are drawn with it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,22 +63,13 @@ class ViewImage:
 
 
 @dataclass(frozen=True)
-class ModelPrior:
-    """What the identified vehicle model looks like in one view when empty, and where it is empty by design."""
-
-    model_id: str
-    reference: NDArray[np.float32]
-    """(C, H, W) empty-vehicle reference attenuation, registered to the scan."""
-    cavities: NDArray[np.bool_]
-    """(H, W) projection of the model's normally empty volumes."""
-
-
-@dataclass(frozen=True)
 class SampleMetadata:
     sample_id: int
     seed: tuple[int, ...]
     split: str
     vehicle_model_id: str
+    """Ground truth of a simulated passage: the library model the scene was built on (empty for a live passage;
+    nothing at inspection time reads it)."""
     vehicle_type: str
     powertrain: str
     vehicle_length_m: float
@@ -101,8 +92,6 @@ class ScanSample:
     views: dict[ScanView, ViewImage]
     objects: list[ObjectAnnotation]
     cameras: CameraCapture | None = None  # noqa: F821  (defined in xray_detector.cameras)
-    priors: dict[ScanView, ModelPrior] | None = None
-    """Model-aware network inputs per transmission view (when the identified model is known)."""
 
     def targets(self, view: ScanView, include_difficult: bool = False) -> tuple[NDArray[np.float32], NDArray[np.int64]]:
         """Boxes (N, 4) and class labels (N,) of one view, as used for training."""

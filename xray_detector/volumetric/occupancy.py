@@ -4,12 +4,16 @@ The 3-D detector places every person in the vehicle frame (occupants and conceal
 cameras see heads through the windows: each detection is a line of sight from its camera through the head, and
 lines from two cameras that nearly meet give a 3-D head (`CameraHeads`). A person counts as seen when a 3-D head
 lies in the upper part of their box, or a single line of sight passes through it, so one camera's near-or-far
-ambiguity is settled by the X-ray. A person the cameras could see (head above the window line) but nobody sees
-is reported as unseen; together with persons the X-ray classes as concealed, these are the hidden persons.
+ambiguity is settled by the X-ray. A person the cameras could see (in the cabin, head above the window line) but
+nobody sees is reported as unseen; together with persons the X-ray classes as concealed, these are the hidden
+persons.
+
+Nothing here knows the vehicle's make or model. The window (belt) line comes from the scan: the roof height read
+from the side view (`roof_height_m`), times the share of the roof height at which vehicles' windows begin. The
+cabin is where the X-ray finds the occupants.
 """
 
 from dataclasses import dataclass, field
-from functools import cache
 from typing import Final
 
 import numpy as np
@@ -18,8 +22,10 @@ from scipy.optimize import linear_sum_assignment
 from xray_detector.cameras.camera import OCCUPANT_CAMERAS, CameraCapture, CameraRig
 from xray_detector.cameras.occupancy import HeadRays, closest_point
 from xray_detector.cameras.person_detection import PersonDetection, SimulatedPersonDetector
+from xray_detector.data.sample import HIGH_ENERGY, ScanSample
 from xray_detector.data.storage import SampleStore
-from xray_detector.scene.assets.fleet import build_vehicle, model_from_id
+from xray_detector.scanner.geometry import ScanView, row_to_lane_position
+from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.labels import PERSON_CLASSES, DetectionClass
 from xray_detector.volumetric.evaluation import PassageResult
 from xray_detector.volumetric.objective import Detections
@@ -27,6 +33,20 @@ from xray_detector.volumetric.objective import Detections
 UNMATCHED_GAP: Final = 1e6
 TRIANGULATED: Final = "3-D head"
 """Credit of a head that two cameras' lines of sight place in 3-D."""
+ROOF_VIEW: Final = ScanView.TRANSMISSION_SIDE
+ROOF_ATTENUATION: Final = 0.15
+"""High-energy attenuation above which a side-view pixel shows the vehicle (air reads below 0.03)."""
+ROOF_PERCENTILE: Final = 99.0
+"""Percentile of the columns' top edges taken as the roof (a few noisy columns stay above it)."""
+ROOF_HALF_WIDTH_M: Final = 0.6
+"""Where the side view's topmost rays graze the roof: its edge nearest the source, this far beside the vehicle's
+centre line (roofs are 1.0-1.4 m wide). On the stored test passages the roof height read so is within 0.03 m of
+the true one on average (standard deviation 0.13 m)."""
+BELT_SHARE: Final = 0.61
+"""The window (belt) line as a share of the roof height: the median of the 18 library vehicles (0.55-0.69). The
+belt line estimated so is within 0.20 m of the true one on the stored test passages (standard deviation 0.10 m)."""
+CABIN_MARGIN_M: Final = 1.0
+"""The cabin: from this far ahead of the frontmost occupant to this far behind the rearmost one."""
 
 
 @dataclass(frozen=True)
@@ -40,6 +60,7 @@ class FusionSettings:
     max_triangulation_gap_m: float = 0.20
     window_margin_m: float = 0.05
     """A head counts as visible to the cameras when its top is this far above the window (belt) line."""
+    belt_share: float = BELT_SHARE
 
 
 @dataclass(frozen=True)
@@ -83,12 +104,27 @@ class OccupancyFusionReport:
         return self.hidden_persons > 0
 
 
-@cache
-def _cabin(model_id: str) -> tuple[float, float, float]:
-    """(belt height, first and last seat x) of a model: where the cameras can see heads."""
-    vehicle = build_vehicle(model_from_id(model_id))
-    xs = [s.h_point[0] for s in vehicle.seats]
-    return vehicle.model.belt_height, min(xs), max(xs)
+def roof_height_m(sample: ScanSample, portal: PortalSpec) -> float | None:
+    """The vehicle's roof height above the lane, read from the side transmission view (None without one): the
+    top edge of the vehicle in every image column, where its ray grazes the roof's near edge."""
+    image = sample.views.get(ROOF_VIEW)
+
+    if image is None or ROOF_VIEW not in portal.views:
+        return None
+
+    fan = portal.views[ROOF_VIEW].fan
+    lateral = sample.metadata.measured_lateral_offset_m
+    near_edge = lateral + float(np.sign(fan.source_yz[0] - lateral)) * ROOF_HALF_WIDTH_M
+    rows = np.arange(image.shape[1]) + 0.5
+    heights = row_to_lane_position(fan, rows, reference=near_edge, top_view=False)
+    solid = image.data[HIGH_ENERGY] > ROOF_ATTENUATION
+    covered = solid.any(axis=0)
+
+    if not covered.any():
+        return None
+
+    tops = np.max(np.where(solid, heights[:, None], -np.inf), axis=0)[covered]
+    return float(np.percentile(tops, ROOF_PERCENTILE))
 
 
 class CameraHeads:
@@ -139,26 +175,36 @@ class OccupancyFusion:
         self.heads = CameraHeads(rig, max_gap_m=settings.max_triangulation_gap_m)
 
     def fuse(
-        self, xray: Detections, camera_detections: list[PersonDetection], capture: CameraCapture, model_id: str
+        self,
+        xray: Detections,
+        camera_detections: list[PersonDetection],
+        capture: CameraCapture,
+        roof_height_m: float | None,
     ) -> OccupancyFusionReport:
+        """The persons of the scan against the cameras' heads; `roof_height_m` (from `roof_height_m`) places the
+        window line (without it no person is expected in view, and only the X-ray's classes count)."""
         s = self.settings
         lines = self.heads.sight_lines(camera_detections, capture=capture)
         heads = self.heads.triangulate(lines)
-        belt, first_seat, last_seat = _cabin(model_id)
+        belt = s.belt_share * roof_height_m if roof_height_m is not None else np.inf
+        kept = [
+            (center, size, DetectionClass(int(label)), float(score))
+            for center, size, label, score in zip(xray.centers_m, xray.sizes_m, xray.labels, xray.scores)
+            if DetectionClass(int(label)) in PERSON_CLASSES and score >= s.person_score
+        ]
+        occupants = [center[0] for center, _, label, _ in kept if label == DetectionClass.OCCUPANT]
+        cabin = (min(occupants) - CABIN_MARGIN_M, max(occupants) + CABIN_MARGIN_M) if occupants else (np.inf, -np.inf)
         persons, regions = [], []
 
-        for center, size, label, score in zip(xray.centers_m, xray.sizes_m, xray.labels, xray.scores):
-            if DetectionClass(int(label)) not in PERSON_CLASSES or score < s.person_score:
-                continue
-
+        for center, size, label, score in kept:
             top = center[2] + 0.5 * size[2]
-            in_cabin = first_seat - 1.0 <= center[0] <= last_seat + 1.0
+            in_cabin = cabin[0] <= center[0] <= cabin[1]
             persons.append(
                 FusedPerson(
                     center_m=center,
                     size_m=size,
-                    label=DetectionClass(int(label)),
-                    score=float(score),
+                    label=label,
+                    score=score,
                     expected_visible=bool(in_cabin and top >= belt + s.window_margin_m),
                 )
             )
@@ -229,13 +275,18 @@ should; either."""
 
 
 def evaluate_occupancy(
-    results: list[PassageResult], store: SampleStore, settings: FusionSettings = FusionSettings(), seed: int = 0
+    results: list[PassageResult],
+    store: SampleStore,
+    settings: FusionSettings = FusionSettings(),
+    seed: int = 0,
+    portal: PortalSpec | None = None,
 ) -> dict:
     """Passage-level hidden-person alarms on stored passages with camera frames.
 
     Camera detections come from the simulated person detector (the pretrained detector is for real frames).
     """
     fusion = OccupancyFusion(CameraRig(), settings=settings)
+    portal = portal or PortalSpec()
     flags: dict[str, list[bool]] = {rule: [] for rule in RULES}
     truth, unexplained = [], 0
 
@@ -249,7 +300,7 @@ def evaluate_occupancy(
             for d in detector.detect(frame)
         ]
         report = fusion.fuse(
-            result.detections, detections, capture=sample.cameras, model_id=sample.metadata.vehicle_model_id
+            result.detections, detections, capture=sample.cameras, roof_height_m=roof_height_m(sample, portal=portal)
         )
         truth.append(any(o.label == DetectionClass.HIDDEN_PERSON for o in sample.objects))
         flags["xray_class"].append(any(p.label == DetectionClass.HIDDEN_PERSON for p in report.persons))

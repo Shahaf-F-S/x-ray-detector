@@ -1,7 +1,6 @@
-"""Demo: generate a small dataset split with model priors, summarise it, and read it back as the 3-D detector's
-training batches.
+"""Demo: generate a small dataset split, summarise it, and read it back as the 3-D detector's training batches.
 
-    python demos/demo_dataset.py --count 6 --out outputs/demo_dataset --settings configs/scenes/hidden_people_in_vans.toml
+python demos/demo_dataset.py --count 6 --out outputs/demo_dataset --settings configs/scenes/hidden_people_in_vans.toml
 """
 
 import argparse
@@ -14,8 +13,6 @@ from xray_detector.data.generation import generate_dataset
 from xray_detector.data.simulation import SimulationConfig
 from xray_detector.data.storage import StoredSamples
 from xray_detector.data.summary import describe_dataset
-from xray_detector.detection.model_prior import ModelPriorProvider
-from xray_detector.detection.reference import ReferenceScans
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.scene.settings import load_scene_settings
@@ -36,9 +33,8 @@ def main() -> None:
     if args.settings:
         config = replace(config, randomization=load_scene_settings(args.settings))
 
-    priors = ModelPriorProvider(ReferenceScans(config.portal, device=device))
     start = time.perf_counter()
-    generate_dataset(config, root=args.out, n_samples=args.count, device=device.type, prepare=priors.attach)
+    generate_dataset(config, root=args.out, n_samples=args.count, device=device.type)
     print(f"generated {args.count} passages in {time.perf_counter() - start:.0f} s -> {args.out}\n")
     print(describe_dataset(args.out))
 

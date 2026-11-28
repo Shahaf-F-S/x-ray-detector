@@ -1,7 +1,6 @@
 """Dataset generation: simulated samples, on demand or written to disk in parallel."""
 
 import json
-from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Final
@@ -14,7 +13,7 @@ from xray_detector.data.sample import ScanSample
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.storage import SampleStore, to_jsonable
 
-IDENTITY_KEYS: Final = ("split", "base_seed", "views", "cameras", "randomization", "prepared")
+IDENTITY_KEYS: Final = ("split", "base_seed", "views", "cameras", "randomization")
 """Manifest entries that must match when samples are added to an existing dataset."""
 
 
@@ -71,14 +70,12 @@ def generate_dataset(
     workers: int = 0,
     device: str | None = None,
     show_progress: bool = True,
-    prepare: Callable[[ScanSample], ScanSample] | None = None,
 ) -> SampleStore:
     """Simulate samples [start_id, start_id + n_samples) and write them to `root`.
 
     workers == 0 simulates in this process on `device` (GPU recommended); workers > 0 simulates in that
-    many CPU processes while this process writes. `prepare` runs on each sample before it is written (in this
-    process), e.g. to attach model priors. Samples added to an existing dataset must share its configuration; the
-    manifest then covers the whole id range.
+    many CPU processes while this process writes. Samples added to an existing dataset must share its
+    configuration; the manifest then covers the whole id range.
     """
     store = SampleStore(root)
     description = {
@@ -89,7 +86,6 @@ def generate_dataset(
         "first_id": start_id,
         "count": n_samples,
         "randomization": asdict(config.randomization),
-        "prepared": getattr(prepare, "__qualname__", None),
     }
     store.write_manifest(_extended(store, description=description))
     worker_device = device if workers == 0 else "cpu"
@@ -107,6 +103,6 @@ def generate_dataset(
         )
 
     for sample in tqdm(iterator, total=n_samples, disable=not show_progress, desc="simulating"):
-        store.write(prepare(sample) if prepare else sample)
+        store.write(sample)
 
     return store

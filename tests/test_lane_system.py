@@ -8,12 +8,13 @@ import numpy as np
 import pytest
 
 from xray_detector.cameras.camera import CameraRig, CameraRigSpec
+from xray_detector.cameras.person_detection import SimulatedPersonDetector
+from xray_detector.cameras.plate_reading import SimulatedPlateReader
+from xray_detector.cameras.vehicle_identification import SimulatedVehicleIdentifier
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
-from xray_detector.detection.heavy_metal import HeavyMetalInspector, OffsetSearch
-from xray_detector.detection.reference import VerificationSettings
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.labels import DetectionClass
-from xray_detector.system.alarms import SECURITY_ALARMS, AlarmReason, Evidence
+from xray_detector.system.alarms import SECURITY_ALARMS, AlarmReason
 from xray_detector.system.codec import ArrayCodec, Compressor, Filter
 from xray_detector.system.database import InspectionDatabase, PassageRecord, edit_distance, plate_key
 from xray_detector.system.pipeline import InspectionPipeline
@@ -21,10 +22,9 @@ from xray_detector.volumetric.inference import GroundTruthDetector
 
 VIEWS = (ScanView.TRANSMISSION_TOP, ScanView.TRANSMISSION_SIDE)
 SMALL_CAMERAS = CameraRigSpec(cameras=tuple(replace(c, resolution=(96, 60)) for c in CameraRigSpec().cameras))
-PREVIEW_VERIFICATION = VerificationSettings(max_mismatch=0.3)
-"""Preview scans are 4x coarser: the full-resolution calibration of the verification limit does not apply."""
-FAST_SEARCH = OffsetSearch(max_error_m=0.0, steps_m=(0.01,))
-"""No lateral search (the test sensor is exact): fewer reference simulations on the CPU."""
+VEHICLE = "2012 Toyota Camry"
+MIN_ROOF_M, MAX_ROOF_M = 1.0, 2.6
+"""Roof heights of passenger vehicles and vans."""
 
 
 @pytest.fixture(scope="module")
@@ -92,21 +92,17 @@ def test_plate_search_helpers():
     assert edit_distance("1234567", "123456") == 1
 
 
-def _record(
-    sample, recorded_at: datetime, plate: str, alarm: AlarmReason, evidence: Evidence = Evidence.NONE
-) -> PassageRecord:
+def _record(sample, recorded_at: datetime, plate: str, alarm: AlarmReason) -> PassageRecord:
     return PassageRecord(
         sample=sample,
         recorded_at=recorded_at,
         lane="lane-1",
         plate=plate,
         plate_confidence=0.9,
-        model_id=sample.metadata.vehicle_model_id,
-        model_confidence=0.8,
-        model_verified=True,
+        vehicle=VEHICLE,
+        vehicle_confidence=0.8,
         alarm=alarm,
         summary={"note": "test", "nan": float("nan")},
-        evidence=evidence,
     )
 
 
@@ -118,13 +114,7 @@ def test_database_stores_queries_and_purges(sample, tmp_path):
             _record(sample, recorded_at=now - timedelta(days=40), plate="11-111-11", alarm=AlarmReason.NONE)
         )
         alarm = database.store(
-            _record(
-                sample,
-                recorded_at=now,
-                plate="22-222-22",
-                alarm=AlarmReason.HEAVY_METAL | AlarmReason.NOT_INSPECTABLE,
-                evidence=Evidence.FILLED_CAVITY | Evidence.LEAD_COVER,
-            )
+            _record(sample, recorded_at=now, plate="22-222-22", alarm=AlarmReason.HEAVY_METAL | AlarmReason.OCCUPANCY)
         )
         assert [p.passage_id for p in database.find_by_plate("22-222-22")] == [alarm]
         assert [p.passage_id for p in database.find_by_plate("22-222-28", max_edits=1)] == [alarm]
@@ -132,9 +122,8 @@ def test_database_stores_queries_and_purges(sample, tmp_path):
         assert [p.passage_id for p in database.passages(alarm=SECURITY_ALARMS)] == [alarm]
         assert [p.passage_id for p in database.passages(since=now - timedelta(days=1))] == [alarm]
         stored = database.passage(alarm)
-        assert stored.alarm == AlarmReason.HEAVY_METAL | AlarmReason.NOT_INSPECTABLE
-        assert stored.evidence == Evidence.FILLED_CAVITY | Evidence.LEAD_COVER
-        assert [p.passage_id for p in database.passages(evidence=Evidence.LEAD_COVER)] == [alarm]
+        assert stored.alarm == AlarmReason.HEAVY_METAL | AlarmReason.OCCUPANCY
+        assert (stored.vehicle, stored.vehicle_confidence) == (VEHICLE, 0.8)
         assert stored.summary == {"note": "test", "nan": None}
         assert database.storage().compression_ratio > 1.2
         assert database.purge_older_than(now - timedelta(days=30)) == 1
@@ -162,28 +151,24 @@ def test_database_returns_the_recorded_inputs(sample, tmp_path):
         assert np.array_equal(loaded.cameras.frames[position].image, frame.image)
 
 
-def test_pipeline_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_path):
-    heavy_metal = HeavyMetalInspector(portal_spec, cpu, offset_search=FAST_SEARCH)
-
+def test_pipeline_with_every_add_on_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_path):
     with InspectionDatabase(tmp_path / "records.sqlite") as database:
-        pipeline = InspectionPipeline.simulated(
-            portal_spec,
+        pipeline = InspectionPipeline(
+            GroundTruthDetector(),
+            plate_reader=SimulatedPlateReader(np.random.default_rng(0)),
+            identifier=SimulatedVehicleIdentifier(np.random.default_rng(1)),
+            person_detector=SimulatedPersonDetector(np.random.default_rng(2)),
             rig=CameraRig(SMALL_CAMERAS, cpu),
-            rng=np.random.default_rng(0),
-            detector=GroundTruthDetector(),
+            portal=portal_spec,
             database=database,
-            device=cpu,
-            heavy_metal=heavy_metal,
-            verification=PREVIEW_VERIFICATION,
         )
         result = pipeline.inspect(sample)
         stored = database.passage(result.passage_id)
         again = pipeline.inspect(database.load_sample(result.passage_id), record=False)
 
-    assert result.identification.candidates
-    assert result.verification.model_id == sample.metadata.vehicle_model_id
-    assert result.verification.verified
-    assert result.lateral_offset_m == pytest.approx(sample.metadata.lateral_offset_m, abs=0.01)
+    assert result.plate is not None and result.identification is not None
+    assert result.vehicle and result.identification.candidates[0][0] == result.vehicle
+    assert MIN_ROOF_M < result.roof_height_m < MAX_ROOF_M
     assert len(result.detections.detections) == len(sample.objects)
     assert set(result.view_boxes) == set(VIEWS)
     persons = sum(o.label in (DetectionClass.OCCUPANT, DetectionClass.HIDDEN_PERSON) for o in sample.objects)
@@ -192,20 +177,23 @@ def test_pipeline_inspects_and_records_a_passage(sample, portal_spec, cpu, tmp_p
         o["label"] for o in stored.summary["detections"]["objects"]
     ]
     assert stored.alarm == result.alarm
-    assert stored.summary["verification"]["model_id"] == sample.metadata.vehicle_model_id
-    assert set(result.timings_s) >= {
-        "identification",
-        "verification",
-        "detection",
-        "model_checks",
-        "occupancy",
-        "record",
-    }
+    assert (stored.plate, stored.vehicle) == (result.plate.text, result.vehicle)
+    assert stored.summary["identification"]["label"] == result.vehicle
+    assert set(result.timings_s) >= {"detection", "occupancy", "plate", "identification", "record"}
     assert again.passage_id is None
     assert (again.alarm & SECURITY_ALARMS) == (result.alarm & SECURITY_ALARMS)
 
 
-def test_database_adds_new_columns_to_older_files(tmp_path):
+def test_pipeline_without_add_ons_runs_the_detector_alone(sample, portal_spec):
+    result = InspectionPipeline(GroundTruthDetector(), portal=portal_spec).inspect(sample)
+    assert result.plate is None and result.identification is None and result.occupancy is None
+    assert result.vehicle is None
+    assert len(result.detections.detections) == len(sample.objects)
+    assert not result.alarm & AlarmReason.UNREAD_PLATE  # No plate reader: nothing to refer.
+    assert result.summary()["plate"] is None
+
+
+def test_database_refuses_files_written_with_model_verification(tmp_path):
     path = tmp_path / "older.sqlite"
     connection = sqlite3.connect(path)
     connection.execute(
@@ -215,7 +203,5 @@ def test_database_adds_new_columns_to_older_files(tmp_path):
     )
     connection.close()
 
-    with InspectionDatabase(path) as database:
-        columns = {row["name"] for row in database.connection.execute("PRAGMA table_info(passages)")}
-
-    assert "evidence" in columns
+    with pytest.raises(ValueError, match="model verification"):
+        InspectionDatabase(path)

@@ -10,8 +10,6 @@ import pytest
 
 from xray_detector.data.generation import generate_dataset
 from xray_detector.data.simulation import SimulationConfig
-from xray_detector.detection.model_prior import ModelPriorProvider
-from xray_detector.detection.reference import ReferenceScans
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.assets.catalog import HUMAN_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import HumanPose
@@ -26,13 +24,12 @@ INDEX_TIMEOUT_S = 30.0
 
 @pytest.fixture(scope="module")
 def data_dir(tmp_path_factory, preview_portal_spec, cpu):
-    """Two splits: three train samples with model priors, two test samples without."""
+    """Two splits: three train samples and two test samples."""
     root = tmp_path_factory.mktemp("data")
     portal = preview_portal_spec.with_views(VIEW)
-    attach = ModelPriorProvider(ReferenceScans(portal, device=cpu)).attach
     train = SimulationConfig(split=AssetSplit.TRAIN, portal=portal, cameras=None)
     test = SimulationConfig(split=AssetSplit.TEST, base_seed=3, portal=portal, cameras=None)
-    generate_dataset(train, root / "train", n_samples=3, device="cpu", show_progress=False, prepare=attach)
+    generate_dataset(train, root / "train", n_samples=3, device="cpu", show_progress=False)
     generate_dataset(test, root / "test", n_samples=2, device="cpu", show_progress=False)
     return root
 
@@ -51,7 +48,7 @@ def test_splits_are_found_in_order_and_indexed(data, data_dir):
     assert list(data.splits) == ["train", "test"]
     status = data.split("train").status()
     assert status["count"] == status["indexed"] == 3 and status["ready"]
-    assert status["model_prior"] and status["views"] == [VIEW.value]
+    assert status["views"] == [VIEW.value]
     assert list(DataRoot(data_dir / "test").splits) == ["test"]  # A split directory on its own.
 
 
@@ -78,11 +75,6 @@ def test_summary_matching():
 def test_every_display_mode_renders_a_png(data, mode):
     png = data.split("train").image_png(0, view=VIEW, mode=mode)
     assert png.startswith(PNG_SIGNATURE)
-
-
-def test_prior_modes_need_stored_priors(data):
-    with pytest.raises(KeyError):
-        data.split("test").image_png(0, view=VIEW, mode=ImageMode.RESIDUAL)
 
 
 def test_model_payloads_describe_solids_seats_and_bodies():
@@ -124,7 +116,7 @@ def test_http_api_serves_the_app_data_and_images(server):
     assert [s["name"] for s in splits] == ["train", "test"]
     record = json.loads(_get(server, "/api/sample?split=train&id=1")[2])
     assert record["metadata"]["sample_id"] == 1
-    status, content_type, body = _get(server, f"/api/image?split=train&id=1&view={VIEW.value}&mode=residual")
+    status, content_type, body = _get(server, f"/api/image?split=train&id=1&view={VIEW.value}&mode=high")
     assert status == 200 and content_type == "image/png" and body.startswith(PNG_SIGNATURE)
     vehicle = json.loads(_get(server, f"/api/vehicle?model={record['metadata']['vehicle_model_id']}&fuel=0.2")[2])
     assert vehicle["options"]["fuel_level"] == 0.2

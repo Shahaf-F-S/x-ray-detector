@@ -1,13 +1,11 @@
-"""What a passage's inspection concludes: alarms, referrals and evidence (combinable flags).
+"""What a passage's inspection concludes: alarms and referrals (combinable flags).
 
-Alarms send the vehicle to secondary inspection; they come from learned detection and from counting, which
-improve with data. Referrals ask the officer for an action the system cannot take (identify the vehicle, read
-the plate, look where X-rays cannot). Evidence comes from the physics-based checks with hand-set thresholds: it
-is shown with the detections to explain them, but raises no alarm by itself. On held-out passages with realistic
-vehicle-to-reference variation those checks fall short of alarm-grade performance (README, held-out evaluation).
+Alarms send the vehicle to secondary inspection; they come from the 3-D detector and from the occupancy fusion of
+its persons with the stop cameras. Referrals ask the officer for an action the system cannot take (read the
+plate, when the lane runs a plate reader).
 
-Flag values are stored in the inspection database: never renumber or reuse them (8 and 16 were the rule-based
-FILLED_CAVITY and LEAD_COVER alarms, now `Evidence`).
+Flag values are stored in the inspection database: never renumber or reuse them (8 and 16 were rule-based
+alarms; 64 and 256 were referrals of the model-based checks, removed with the model prior).
 """
 
 from enum import Flag
@@ -23,30 +21,14 @@ class AlarmReason(Flag):
     HEAVY_METAL = 4
     """The scan detector found lead shielding."""
     OCCUPANCY = 32
-    """The scan shows more persons than the cameras see, or persons where no visible occupant sits."""
-    UNVERIFIED_MODEL = 64
-    """Referral: no candidate vehicle model matches the scan, so the model-based inputs are missing."""
+    """The scan shows a person in the cabin whom the stop cameras should see but do not."""
     UNREAD_PLATE = 128
-    """Referral: the license plate could not be read (operator entry needed)."""
-    NOT_INSPECTABLE = 256
-    """Referral: the beam does not get through where the empty vehicle is transparent; what is behind cannot be
-    cleared from the scan."""
+    """Referral: the plate reader could not read the license plate (operator entry needed)."""
 
 
 SECURITY_ALARMS: Final = (
     AlarmReason.THREAT | AlarmReason.HIDDEN_PERSON | AlarmReason.HEAVY_METAL | AlarmReason.OCCUPANCY
 )
 """Reasons that send the vehicle to secondary inspection."""
-REFERRALS: Final = AlarmReason.UNVERIFIED_MODEL | AlarmReason.UNREAD_PLATE | AlarmReason.NOT_INSPECTABLE
-
-
-class Evidence(Flag):
-    """Physics-based observations shown with the detections; they raise no alarm by themselves."""
-
-    NONE = 0
-    FILLED_CAVITY = 1
-    """A normally empty space of the vehicle model holds material."""
-    LEAD_COVER = 2
-    """A normally empty space holds lead-like or opaque material."""
-    LEAD_LIKE = 4
-    """A region with a lead dual-energy signature that the vehicle model does not explain."""
+REFERRALS: Final = AlarmReason.UNREAD_PLATE
+"""Reasons that ask the officer to act, without a security alarm."""

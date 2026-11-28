@@ -1,0 +1,155 @@
+# Scene settings for `python -m xray_detector generate --settings <this file>`.
+# Every setting below is at its default; delete what you do not change. Weights are relative.
+# vehicle_models: converted keys or ids (python -m xray_detector catalog), empty = every model of vehicle_types.
+# bodies: catalogue body numbers, empty = the split's own bodies.
+
+passenger_count = [0.4, 0.3, 0.17, 0.09, 0.04]
+child_passenger = 0.15
+clutter_mean_count = 4.0
+blanket_cover = 0.85
+benign_false_floor = 0.08
+false_floor_given_threat = 0.25
+spare_wheel = 0.7
+uniform_zone_fraction = 0.2
+plate_pattern = "DD-DDD-DD"
+person_attempts = 12
+realism = "auto"
+vehicle_models = []
+bodies = []
+real_threat_share = 0.7
+tall_driver_seat_shift = 0.4
+
+# Probability that a passage carries each class; additional_item adds more of the same class
+[threats]
+hidden_person = 0.3
+weapon = 0.4
+explosive = 0.35
+additional_item = 0.4
+max_items_per_class = 3
+
+# Lead covers: share of weapons and explosives shielded (case_share of them in a lead-lined case, the rest under a lead sheet) and the rate of lead decoys with nothing behind them
+[shielding]
+given_threat = 0.3
+case_share = 0.6
+decoy = 0.03
+
+# Relative weights of the vehicle types (ignored when vehicle_models is set)
+[vehicle_types]
+sedan = 0.3
+hatchback = 0.22
+suv = 0.28
+pickup = 0.1
+van = 0.1
+
+# Where each class is hidden (relative weights per concealment zone)
+[zone_weights]
+
+[zone_weights.hidden_person]
+cargo_area = 0.55
+rear_seat_area = 0.2
+false_floor = 0.2
+engine_bay = 0.05
+
+[zone_weights.weapon]
+under_front_seat = 0.15
+under_rear_seat = 0.08
+dashboard = 0.12
+door_cavity = 0.15
+spare_wheel_well = 0.08
+luggage = 0.15
+cargo_area = 0.07
+roof_liner = 0.04
+bumper = 0.04
+engine_bay = 0.04
+false_floor = 0.04
+seat_surface = 0.02
+footwell = 0.02
+
+[zone_weights.explosive]
+luggage = 0.15
+cargo_area = 0.15
+spare_wheel_well = 0.12
+door_cavity = 0.12
+under_front_seat = 0.08
+under_rear_seat = 0.08
+dashboard = 0.08
+bumper = 0.07
+engine_bay = 0.07
+false_floor = 0.05
+roof_liner = 0.03
+
+# Relative weights of the weapon kinds
+[weapon_kinds]
+handgun = 0.4
+rifle = 0.15
+knife = 0.15
+grenade = 0.07
+magazine = 0.13
+ammunition_box = 0.1
+
+# Relative weights of the explosive kinds
+[explosive_kinds]
+plastic_explosive = 0.28
+pipe_bomb = 0.22
+anfo_charge = 0.13
+tnt_block = 0.11
+dynamite = 0.11
+landmine = 0.06
+gunpowder = 0.09
+
+# Relative weights of the benign cargo, look-alike goods included
+[clutter_kinds]
+suitcase = 0.12
+backpack = 0.11
+toolbox = 0.06
+car_jack = 0.04
+water_pack = 0.06
+groceries = 0.07
+child_seat = 0.03
+gas_cylinder = 0.03
+grain_sack = 0.04
+books = 0.05
+blanket = 0.06
+subwoofer = 0.03
+power_drill = 0.07
+sugar = 0.04
+flour = 0.03
+cheese = 0.03
+chocolate = 0.03
+soap = 0.03
+candles = 0.02
+honey = 0.02
+fertilizer = 0.03
+
+[clutter_zones]
+cargo_area = 0.6
+seat_surface = 0.25
+footwell = 0.15
+
+[hidden_poses]
+cargo_area = ["curled", "crouched", "lying"]
+rear_seat_area = ["curled", "lying"]
+false_floor = ["lying"]
+engine_bay = ["curled"]
+
+[variation]
+part_shift_sigma_m = 0.001
+sag_per_kg_m = 8e-05
+ride_height_sigma_m = 0.006
+pitch_sigma_rad = 0.003
+roll_sigma_rad = 0.002
+person_mass_kg = 75.0
+object_mass_kg = 8.0
+tow_bar_probability = 0.15
+roof_rails_probability = 0.25
+floor_mats_probability = 0.6
+
+[seating]
+offset_sigma_m = [0.015, 0.012, 0.005]
+yaw_sigma_rad = 0.05235987755982989
+head_clearance_m = 0.015
+extra_recline_rad = [0.0, 0.06981317007977318, 0.13962634015954636, 0.20943951023931956]
+body_attempts = 3
+track_sigma_m = 0.035
+recline_sigma_rad = 0.05235987755982989
+recline_limit_rad = 0.17453292519943295

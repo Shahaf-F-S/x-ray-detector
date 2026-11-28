@@ -17,7 +17,7 @@ from typing import Any, Final, Protocol
 import numpy as np
 
 from xray_detector.cameras.camera import CameraCapture, CameraFrame, CameraPosition, ObjectVisibility, StopPose
-from xray_detector.data.sample import BoxAnnotation, ModelPrior, ObjectAnnotation, SampleMetadata, ScanSample, ViewImage
+from xray_detector.data.sample import BoxAnnotation, ObjectAnnotation, SampleMetadata, ScanSample, ViewImage
 from xray_detector.scanner.geometry import Modality, ScanView
 from xray_detector.scene.labels import DetectionClass, ObjectKind, ZoneKind
 
@@ -29,6 +29,9 @@ IMAGE_ENCODING: Final = {
 """(offset, scale) per modality: attenuation -0.5..12 and normalised backscatter 0..4."""
 FORMAT_VERSION: Final = 1
 MANIFEST_NAME: Final = "manifest.json"
+VIEW_PREFIX: Final = "view/"
+CAMERA_PREFIX: Final = "camera/"
+"""Names of a sample's stored arrays: 'view/<view name>' and 'camera/<camera position>'."""
 
 
 def encode_image(view: ScanView, data: np.ndarray) -> np.ndarray:
@@ -161,39 +164,23 @@ def sample_record(sample: ScanSample) -> dict[str, Any]:
         },
         "objects": [_object_to_json(o) for o in sample.objects],
         "cameras": _cameras_to_json(sample.cameras) if sample.cameras else None,
-        "priors": {v.value: prior.model_id for v, prior in sample.priors.items()} if sample.priors else None,
     }
 
 
 def sample_arrays(sample: ScanSample) -> dict[str, np.ndarray]:
-    """Image arrays of a sample: 'view/<name>' uint16 (C, H, W), 'camera/<position>' uint8 (H, W), and with model
-    priors 'reference/<name>' uint16 (C, H, W) and 'cavities/<name>' uint8 (H, W)."""
-    arrays = {f"view/{v.value}": encode_image(v, image.data) for v, image in sample.views.items()}
+    """Image arrays of a sample: 'view/<name>' uint16 (C, H, W) and 'camera/<position>' uint8 (H, W)."""
+    arrays = {f"{VIEW_PREFIX}{v.value}": encode_image(v, image.data) for v, image in sample.views.items()}
 
     if sample.cameras:
-        arrays.update({f"camera/{p.value}": f.image for p, f in sample.cameras.frames.items()})
-
-    for view, prior in (sample.priors or {}).items():
-        arrays[f"reference/{view.value}"] = encode_image(view, prior.reference)
-        arrays[f"cavities/{view.value}"] = prior.cavities.astype(np.uint8)
+        arrays.update({f"{CAMERA_PREFIX}{p.value}": f.image for p, f in sample.cameras.frames.items()})
 
     return arrays
 
 
-def _priors_from_arrays(
-    models: dict[str, str] | None, arrays: dict[str, np.ndarray]
-) -> dict[ScanView, ModelPrior] | None:
-    if not models:
-        return None
-
-    return {
-        ScanView(name): ModelPrior(
-            model_id=model_id,
-            reference=decode_image(ScanView(name), arrays[f"reference/{name}"]),
-            cavities=arrays[f"cavities/{name}"].astype(bool),
-        )
-        for name, model_id in models.items()
-    }
+def is_sample_array(name: str) -> bool:
+    """Whether a stored array is one of a sample's images. Datasets generated before the model prior was removed
+    also hold its 'reference/<view>' and 'cavities/<view>' arrays; they are not read."""
+    return name.startswith((VIEW_PREFIX, CAMERA_PREFIX))
 
 
 def sample_from_record(record: dict[str, Any], arrays: dict[str, np.ndarray]) -> ScanSample:
@@ -204,12 +191,14 @@ def sample_from_record(record: dict[str, Any], arrays: dict[str, np.ndarray]) ->
         view = ScanView(name)
         views[view] = ViewImage(
             view=view,
-            data=decode_image(view, arrays[f"view/{name}"]),
+            data=decode_image(view, arrays[f"{VIEW_PREFIX}{name}"]),
             column_origin_m=info["column_origin_m"],
             column_pitch_m=info["column_pitch_m"],
         )
 
-    camera_images = {CameraPosition(k.split("/", 1)[1]): v for k, v in arrays.items() if k.startswith("camera/")}
+    camera_images = {
+        CameraPosition(k.removeprefix(CAMERA_PREFIX)): v for k, v in arrays.items() if k.startswith(CAMERA_PREFIX)
+    }
     metadata = dict(record["metadata"], seed=tuple(record["metadata"]["seed"]))
     cameras = _cameras_from_json(record["cameras"], camera_images) if record["cameras"] else None
     return ScanSample(
@@ -217,7 +206,6 @@ def sample_from_record(record: dict[str, Any], arrays: dict[str, np.ndarray]) ->
         views=views,
         objects=[_object_from_json(o) for o in record["objects"]],
         cameras=cameras,
-        priors=_priors_from_arrays(record.get("priors"), arrays),
     )
 
 
@@ -263,7 +251,11 @@ class SampleStore:
             return None
 
         with np.load(stem.with_suffix(".npz")) as arrays:
-            images = {CameraPosition(k.split("/", 1)[1]): arrays[k] for k in arrays.files if k.startswith("camera/")}
+            images = {
+                CameraPosition(k.removeprefix(CAMERA_PREFIX)): arrays[k]
+                for k in arrays.files
+                if k.startswith(CAMERA_PREFIX)
+            }
 
         return _cameras_from_json(record["cameras"], images=images)
 
@@ -272,7 +264,7 @@ class SampleStore:
         record = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
 
         with np.load(stem.with_suffix(".npz")) as arrays:
-            return sample_from_record(record, {k: arrays[k] for k in arrays.files})
+            return sample_from_record(record, {k: arrays[k] for k in arrays.files if is_sample_array(k)})
 
 
 class SampleSource(Protocol):

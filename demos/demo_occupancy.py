@@ -2,8 +2,9 @@
 
 The 3-D detector places every person in the vehicle frame. The occupant cameras' person detections become lines of
 sight through the heads, and lines of two cameras that nearly meet give 3-D heads. A person counts as seen when a
-head or a line of sight falls in the upper part of their box; a person whose head is above the window line but
-whom no camera sees is reported, as is a person the X-ray classes as concealed.
+head or a line of sight falls in the upper part of their box; a person in the cabin whose head is above the
+window line but whom no camera sees is reported, as is a person the X-ray classes as concealed. The window line
+comes from the scan (the roof height read from the side view): nothing here knows the vehicle's model.
 
 The X-ray persons come from a trained 3-D detector (--weights) or, without weights, from the ground truth (an
 oracle that isolates the fusion).
@@ -24,7 +25,7 @@ from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.visualization import plot_cameras, plot_sample
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.volumetric.inference import GroundTruthDetector, VolumeScanDetector, project_detections
-from xray_detector.volumetric.occupancy import OccupancyFusion
+from xray_detector.volumetric.occupancy import OccupancyFusion, roof_height_m
 
 
 def main() -> None:
@@ -51,16 +52,17 @@ def main() -> None:
         found = detector.detect(sample)
         cameras = SimulatedPersonDetector(np.random.default_rng(sample_id))
         heads = {p: cameras.detect(f) for p, f in sample.cameras.frames.items() if p in OCCUPANT_CAMERAS}
-        # Make / model recognition (verified against the scan) gives the cabin: window line and seat rows.
+        roof = roof_height_m(sample, portal=simulator.config.portal)
         report = fusion.fuse(
             found.decoded,
             [d for detections in heads.values() for d in detections],
             capture=sample.cameras,
-            model_id=sample.metadata.vehicle_model_id,
+            roof_height_m=roof,
         )
         hidden = sum(o.label == DetectionClass.HIDDEN_PERSON for o in sample.objects)
         print(
-            f"\npassage {sample_id}: {sample.metadata.vehicle_model_id}; truth: {hidden} hidden person(s); "
+            f"\npassage {sample_id}: roof {roof:.2f} m, window line {fusion.settings.belt_share * roof:.2f} m; "
+            f"truth: {hidden} hidden person(s); "
             f"{sum(len(d) for d in heads.values())} camera detections, {len(report.heads)} triangulated heads"
         )
 

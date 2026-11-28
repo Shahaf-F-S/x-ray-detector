@@ -1,7 +1,7 @@
 """The 3-D multi-view detector.
 
-1. **View encoders** (2-D, group norm): one for transmission views (5 channels: dual-energy attenuation, material
-   proxy and the model prior) and one for backscatter views (1 channel), each shared by the views of its
+1. **View encoders** (2-D, group norm): one for transmission views (3 channels: dual-energy attenuation and
+   material proxy) and one for backscatter views (1 channel), each shared by the views of its
    modality and told which view it sees by a learned per-view bias. A residual encoder to 1/16 resolution with a
    top-down path returns features at about 2 cm per pixel along the vehicle.
 2. **Lifting**: every voxel samples each view's features where it projects (bilinear), plus a flag for whether
@@ -11,7 +11,7 @@
    (CenterNet in 3-D).
 
 Group norm keeps training independent of the batch size. The default width gives about 2.4 M parameters:
-large enough to combine five views and the prior, small enough to generalize from thousands of passages.
+large enough to combine five views, small enough to generalize from thousands of passages.
 """
 
 from dataclasses import dataclass

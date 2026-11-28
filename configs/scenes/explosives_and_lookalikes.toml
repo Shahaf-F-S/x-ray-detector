@@ -1,0 +1,38 @@
+# More explosives, more gunpowder and more look-alike goods: for training the explosive class.
+#   python -m xray_detector generate --settings configs/scenes/explosives_and_lookalikes.toml --out data/explosives/train --split train --count 500 --model-prior
+
+clutter_mean_count = 5.0
+
+[threats]                 # probability that a passage carries each class
+hidden_person = 0.10
+weapon = 0.20
+explosive = 0.70
+
+[shielding]               # lead covers over weapons and explosives, and lead decoys
+given_threat = 0.30
+decoy = 0.05
+
+[explosive_kinds]         # relative weights
+plastic_explosive = 0.20
+pipe_bomb = 0.25
+gunpowder = 0.25
+tnt_block = 0.10
+dynamite = 0.10
+anfo_charge = 0.05
+landmine = 0.05
+
+[clutter_kinds]           # half of the cargo has an explosive's material signature
+suitcase = 0.12
+backpack = 0.10
+groceries = 0.08
+water_pack = 0.06
+toolbox = 0.07
+books = 0.07
+sugar = 0.08
+flour = 0.07
+cheese = 0.06
+chocolate = 0.06
+soap = 0.06
+candles = 0.05
+honey = 0.05
+fertilizer = 0.07

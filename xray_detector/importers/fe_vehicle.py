@@ -56,6 +56,9 @@ SEAL_VOXELS: Final = 2
 MIN_CAVITY_M3: Final = 0.002
 MIN_FOAM_VOLUME_M3: Final = 0.008
 """Foam parts smaller than this are bolsters, pads and headrests, not seat cushions or backs."""
+MIN_SEAT_FOAM_THICKNESS_M: Final = 0.05
+"""Foam thinner than this is a sheet (a sandwich floor panel's core, a contact pad), not seat foam: the library's
+cushions, backs and headrests are 13-21 cm thick."""
 MAX_CUSHION_HEIGHT_M: Final = 1.3
 """Seat cushions lie below this height (headrests and roof padding above it)."""
 MAX_ROWS: Final = 3
@@ -212,7 +215,7 @@ class VehicleSource:
     """Included files of the deck that are not the vehicle (test barriers), as path fragments."""
     label: str = ""
     """Make, model and year as a camera sees the vehicle (default: the title). Variants with the same exterior
-    share it: the camera cannot tell them apart, the scan verification can."""
+    share it: the camera cannot tell them apart."""
 
     @property
     def recognition_label(self) -> str:
@@ -885,7 +888,11 @@ def _seats(parts: list[ImportedPart], occupancy: Occupancy) -> list[SeatGeometry
     forming one bench, each place with the back behind it."""
     foams = _foams(parts)
     size = lambda f: f.upper - f.lower  # noqa: E731
-    flat = [f for f in foams if size(f)[2] < CUSHION_FLATNESS * size(f)[0] and f.upper[2] < MAX_CUSHION_HEIGHT_M]
+    flat = [
+        f
+        for f in foams
+        if MIN_SEAT_FOAM_THICKNESS_M <= size(f)[2] < CUSHION_FLATNESS * size(f)[0] and f.upper[2] < MAX_CUSHION_HEIGHT_M
+    ]
     backs = [f for f in foams if size(f)[2] >= size(f)[0]]
     flat = [f for f in flat if _back_of(f, backs=backs) is not None]  # Carpet underlay and bumper foam are flat too.
     flat.sort(key=lambda f: -0.5 * (f.lower[0] + f.upper[0]))
@@ -1122,9 +1129,18 @@ def _assign_seat_roles(parts: list[ImportedPart], seats: list[SeatGeometry]) -> 
 
 
 def _is_seat_part(part: ImportedPart) -> bool:
-    """Named as a seat part, or foam (cushions, backs, bolsters), but not a door's armrest foam."""
+    """Named as a seat part, or foam (cushions, backs, bolsters, headrests), but not a door's armrest foam nor a
+    foam sheet (a sandwich floor panel's core)."""
     name = part.name.lower()
-    return (SEAT_NAME in name or part.composition.composition == Composition.FOAM) and DOOR_NAME not in name
+
+    if DOOR_NAME in name:
+        return False
+
+    if SEAT_NAME in name:
+        return True
+
+    thinnest = float(np.ptp(part.vertices, axis=0).min())
+    return part.composition.composition == Composition.FOAM and thinnest >= MIN_SEAT_FOAM_THICKNESS_M
 
 
 def _assign_rear_seats(parts: list[ImportedPart], seats: list[SeatGeometry]) -> None:

@@ -1,8 +1,8 @@
-"""Vehicle make / model recognition (MMR) from the front camera.
+"""Vehicle make / model recognition (MMR) from the front camera: an optional add-on of the lane pipeline.
 
-The identified model selects the reference scan and the known empty volumes the scan is checked against. Three
-interchangeable identifiers implement the same protocol and name vehicles with the same labels
-(`cameras.vehicle_labels`):
+The recognised make and model is recorded with the passage, next to the plate, for searches and for checks
+against the plate's registration; the scan analysis does not use it. Three interchangeable identifiers implement
+the same protocol and name vehicles with the same labels (`cameras.vehicle_labels`):
 * SimulatedVehicleIdentifier - a sensor model for simulated passages: correct with a given accuracy, otherwise
                                confused with another model of the same body type (the realistic failure mode);
 * ImageVehicleIdentifier     - a ResNet-50 classifier trained on the library's models (`train-identifier`): a
@@ -10,8 +10,7 @@ interchangeable identifiers implement the same protocol and name vehicles with t
 * ZeroShotVehicleIdentifier  - an OpenCLIP vision-language model that compares the frame with text: it names any
                                vehicle of its vocabulary (the library's labels plus `configs/vehicle_names.txt`),
                                and needs no training on the library.
-Every identification ranks library models (the candidates the scan verification checks) and gives the label it
-recognised, which may be a vehicle the library has no model of.
+Every identification gives the recognised label and its ranked alternatives.
 """
 
 import importlib
@@ -27,7 +26,7 @@ import torchvision
 from numpy.typing import NDArray
 
 from xray_detector.cameras.camera import CameraCapture, CameraPosition
-from xray_detector.cameras.vehicle_labels import models_by_label, open_vocabulary, read_vocabulary, vehicle_label
+from xray_detector.cameras.vehicle_labels import library_labels, open_vocabulary, read_vocabulary, vehicle_label
 from xray_detector.scene.assets.catalog import AssetCatalog
 from xray_detector.scene.assets.fleet import model_from_id
 from xray_detector.scene.assets.real_vehicles import is_real, real_models_by_type
@@ -42,13 +41,14 @@ CLASSIFIER_MODEL_IDS: Final = "model_ids.txt"
 
 @dataclass(frozen=True, slots=True)
 class VehicleIdentification:
-    model_id: str | None
-    """The best library model, or None when the vehicle is recognised as one the library has no model of."""
+    label: str
+    """What the camera recognised (make, model, year); empty when nothing was recognised."""
     confidence: float
-    candidates: tuple[tuple[str, float], ...]
-    """Ranked (library model id, score) alternatives, best first; the scan verifier chooses among them."""
-    label: str = ""
-    """What the camera recognised (make, model, year), also for vehicles outside the library."""
+    candidates: tuple[tuple[str, float], ...] = ()
+    """Ranked (label, score) alternatives, best first (the first is `label`)."""
+
+
+NOT_IDENTIFIED: Final = VehicleIdentification(label="", confidence=0.0)
 
 
 class VehicleIdentifier(Protocol):
@@ -88,7 +88,7 @@ class SimulatedVehicleIdentifier:
         truth = capture.true_model_id
 
         if not truth:
-            return VehicleIdentification(model_id=None, confidence=0.0, candidates=())
+            return NOT_IDENTIFIED
 
         others = self._confusable(truth)
 
@@ -103,13 +103,7 @@ class SimulatedVehicleIdentifier:
 
         ranked = ranked or [truth]
         scores = np.sort(self.rng.dirichlet(np.full(len(ranked), 0.5)))[::-1]
-        candidates = tuple((model, float(score)) for model, score in zip(ranked, scores, strict=True))
-        return VehicleIdentification(
-            model_id=candidates[0][0],
-            confidence=candidates[0][1],
-            candidates=candidates,
-            label=vehicle_label(candidates[0][0]),
-        )
+        return identification(ranked, scores=scores.tolist())
 
     def _confusable(self, truth: str) -> list[str]:
         """Other models of the same family (vehicle type) in random order: the ones a recogniser confuses."""
@@ -153,15 +147,7 @@ class ImageVehicleIdentifier:
             self.model(classifier_input(capture.frames[self.camera].image, self.device))[0], 0
         )
         scores, indices = probabilities.topk(min(self.top_k, len(self.model_ids)))
-        candidates = tuple(
-            (self.model_ids[i], float(s)) for s, i in zip(scores.tolist(), indices.tolist(), strict=True)
-        )
-        return VehicleIdentification(
-            model_id=candidates[0][0],
-            confidence=candidates[0][1],
-            candidates=candidates,
-            label=vehicle_label(candidates[0][0]),
-        )
+        return identification([self.model_ids[i] for i in indices.tolist()], scores=scores.tolist())
 
 
 class ImageTextEncoder(Protocol):
@@ -233,19 +219,16 @@ class ZeroShotVehicleIdentifier:
 
     def __init__(
         self,
-        model_ids: Sequence[str],
-        vocabulary: Sequence[str] = (),
+        names: Sequence[str],
         settings: ZeroShotSettings = ZeroShotSettings(),
         encoder: ImageTextEncoder | None = None,
         camera: CameraPosition = CameraPosition.FRONT,
         device: torch.device | None = None,
     ) -> None:
-        """`model_ids`: the library's models (named by their labels); `vocabulary`: further vehicle names
-        (`read_vocabulary()`), which a library label already containing them leaves out."""
+        """`names`: the vocabulary, one vehicle name each (`zero_shot_names` builds the usual one)."""
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.settings, self.camera = settings, camera
-        self.groups = models_by_label(model_ids)
-        self.labels = list(self.groups) + open_vocabulary(list(self.groups), names=vocabulary)
+        self.labels = list(dict.fromkeys(names))
         self.encoder = encoder or OpenClipEncoder(settings.model, pretrained=settings.pretrained, device=self.device)
         prompts = [template.format(label) for label in self.labels for template in settings.templates]
         texts = self.encoder.encode_texts(prompts).reshape(len(self.labels), len(settings.templates), -1)
@@ -257,20 +240,33 @@ class ZeroShotVehicleIdentifier:
         features = self.encoder.encode_images(image)[0]
         similarity = self.text.to(features.device) @ features
         probabilities = torch.softmax(self.settings.logit_scale * similarity, dim=0).cpu().numpy()
-        best = int(np.argmax(probabilities))
-        ranked = [
-            (model_id, float(probabilities[i]))
-            for i in np.argsort(-probabilities)
-            if self.labels[i] in self.groups
-            for model_id in self.groups[self.labels[i]]
-        ][: self.settings.top_k]
-        in_library = self.labels[best] in self.groups
-        return VehicleIdentification(
-            model_id=ranked[0][0] if in_library and ranked else None,
-            confidence=float(probabilities[best]),
-            candidates=tuple(ranked),
-            label=self.labels[best],
-        )
+        ranked = np.argsort(-probabilities)[: self.settings.top_k]
+        candidates = tuple((self.labels[i], float(probabilities[i])) for i in ranked)
+        return VehicleIdentification(label=candidates[0][0], confidence=candidates[0][1], candidates=candidates)
+
+
+def identification(model_ids: Sequence[str], scores: Sequence[float]) -> VehicleIdentification:
+    """The identification of ranked library models: their labels, look-alikes merged (best score kept)."""
+    candidates: dict[str, float] = {}
+
+    for model_id, score in zip(model_ids, scores, strict=True):
+        candidates.setdefault(vehicle_label(model_id), float(score))
+
+    ranked = tuple(candidates.items())
+    return VehicleIdentification(label=ranked[0][0], confidence=ranked[0][1], candidates=ranked)
+
+
+def zero_shot_names(vocabulary: str | Path | None = None, library: bool = True) -> list[str]:
+    """The zero-shot identifier's vocabulary: the vehicle names of `vocabulary` (default:
+    configs/vehicle_names.txt) and, with `library`, the library vehicles' labels, so that simulated passages can be
+    named exactly; a vocabulary name a library label already contains is left out."""
+    names = read_vocabulary(vocabulary) if vocabulary else read_vocabulary()
+
+    if not library:
+        return names
+
+    labels = library_labels()
+    return labels + open_vocabulary(labels, names=names)
 
 
 def classifier_input(image: NDArray[np.uint8], device: torch.device | None = None) -> torch.Tensor:
@@ -308,6 +304,8 @@ class IdentifierOptions:
     """A `train-identifier` run folder (the classifier)."""
     vocabulary: str | Path | None = None
     """An open vocabulary file (the zero-shot identifier; default: configs/vehicle_names.txt)."""
+    library: bool = True
+    """The zero-shot identifier also knows the library vehicles' labels (`zero_shot_names`)."""
     zero_shot: ZeroShotSettings = field(default_factory=ZeroShotSettings)
 
 
@@ -317,7 +315,8 @@ def make_identifier(
     options: IdentifierOptions = IdentifierOptions(),
     device: torch.device | None = None,
 ) -> VehicleIdentifier:
-    """An identifier of the given kind over the converted library (`catalog` lists it)."""
+    """An identifier of the given kind (the simulated one and the classifier name the converted library's
+    vehicles, which `catalog` lists)."""
 
     if kind == IdentifierKind.SIMULATED:
         return SimulatedVehicleIdentifier(rng)
@@ -328,6 +327,5 @@ def make_identifier(
 
         return ImageVehicleIdentifier.from_run(options.classifier_run, device=device)
 
-    library = [model for models in real_models_by_type().values() for model in models]
-    names = read_vocabulary(options.vocabulary) if options.vocabulary else read_vocabulary()
-    return ZeroShotVehicleIdentifier(library, vocabulary=names, settings=options.zero_shot, device=device)
+    names = zero_shot_names(options.vocabulary, library=options.library)
+    return ZeroShotVehicleIdentifier(names, settings=options.zero_shot, device=device)

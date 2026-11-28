@@ -8,13 +8,15 @@ every epoch shows a new variant of every sample (one sample, many inputs), and a
   (`GridTransform`); the labels move with it, so the views stay consistent with each other and the labels.
 - Signal (per view): gain drift, a change of the low- to high-energy response, detector blur, noise and
   dead rows, all within what a real scanner shows.
-- Model prior: withheld at random (vehicles the lane could not identify).
-- Lane errors (off by default): the views projected with an erroneous lateral position or speed, the prior
-  misregistered along the vehicle, and lost detector read-outs. They come from their own random stream, so
-  turning them on leaves every other draw of an epoch unchanged.
+- Lane errors (off by default): the views projected with an erroneous lateral position or speed, and lost
+  detector read-outs. They come from their own random stream, so turning them on leaves every other draw of an
+  epoch unchanged.
+
+The detector sees the scan alone: no make, model or reference of the vehicle (the library's vehicle models only
+build the training scenes).
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Final
 
 import numpy as np
@@ -45,8 +47,8 @@ LANE_ERROR_STREAM: Final = 7
 """Random stream of the lane-error modes, apart from the others so turning them on changes no other draw."""
 DROPPED_LINE_WIDTH_MAX: Final = 4
 """Widest lost read-out, in columns."""
-TRANSMISSION_CHANNELS: Final = 5
-"""High and low energy, material proxy, residual against the reference, normally empty volumes."""
+TRANSMISSION_CHANNELS: Final = 3
+"""High and low energy, and the material proxy (`detection.encoding`)."""
 BACKSCATTER_CHANNELS: Final = 1
 
 
@@ -64,18 +66,12 @@ class VolumeAugmentation:
     noise_max: float = 0.03
     """Largest added noise sigma (attenuation units; backscatter: relative to the signal range)."""
     dead_rows_max: int = 2
-    prior_dropout: float = 0.1
-    """Share of passages shown as unrecognized vehicles (model prior withheld), redrawn every epoch, so the
-    detector also works when the lane cannot identify the vehicle."""
     lateral_error_sigma_m: float = 0.0
     """1-sigma error of the lateral position the views are projected with (the lane's lateral sensor; a laser
     scanner is accurate to about 0.01 m): every view is sampled slightly beside where the vehicle was."""
     speed_error_sigma: float = 0.0
     """Relative 1-sigma error of the speed the image columns were placed with (radar bias, about 0.005): the
     images are stretched along the vehicle against the geometry, about the front of the window."""
-    prior_shift_max_px: int = 0
-    """Largest misregistration of the model prior along the vehicle, in columns (registration residual; 2
-    columns are 10 mm in a transmission view)."""
     dropped_lines_max: int = 0
     """Largest number of lost detector read-outs per view; each repeats the last good column over 1 to
     DROPPED_LINE_WIDTH_MAX columns."""
@@ -83,9 +79,7 @@ class VolumeAugmentation:
     @property
     def lane_errors(self) -> bool:
         """Whether any lane-error mode is on."""
-        return bool(
-            self.lateral_error_sigma_m or self.speed_error_sigma or self.prior_shift_max_px or self.dropped_lines_max
-        )
+        return bool(self.lateral_error_sigma_m or self.speed_error_sigma or self.dropped_lines_max)
 
 
 @dataclass(frozen=True)
@@ -95,7 +89,6 @@ class LaneErrors:
     lateral_m: float
     stretch: float
     """Relative error of the column pitch."""
-    prior_shift_px: int
     rng: np.random.Generator
     """Draws the lost read-outs of every view."""
 
@@ -121,7 +114,7 @@ class VolumeDataset(Dataset):
         portal: PortalSpec = PortalSpec(),
         volume: VolumeSpec = VolumeSpec(),
         augmentation: VolumeAugmentation | None = None,
-        encoding: EncodingSpec = EncodingSpec(model_prior=True),
+        encoding: EncodingSpec = EncodingSpec(),
         seed: int = 0,
     ) -> None:
         self.source, self.portal, self.volume = source, portal, volume
@@ -140,12 +133,11 @@ class VolumeDataset(Dataset):
         rng = np.random.default_rng([self.seed, self.epoch, index]) if self.augmentation else None
         transform = GridTransform() if rng is None else self._random_transform(rng)
         points = transform.sample_points(self.volume.centers, center=self.center)
-        drop_prior = rng is not None and rng.random() < self.augmentation.prior_dropout
         errors = self._lane_errors(index) if rng is not None and self.augmentation.lane_errors else None
         images, grids = {}, []
 
         for view in VIEWS:
-            images[view] = self._image(sample, view=view, rng=rng, drop_prior=drop_prior, errors=errors)
+            images[view] = self._image(sample, view=view, rng=rng, errors=errors)
             projection = self._projection(sample, view=view, errors=errors)
             grids.append(projection.normalised(points).reshape(*self.volume.shape, 2))
 
@@ -168,8 +160,7 @@ class VolumeDataset(Dataset):
         rng = np.random.default_rng([self.seed, self.epoch, index, LANE_ERROR_STREAM])
         lateral = float(rng.normal(0.0, a.lateral_error_sigma_m)) if a.lateral_error_sigma_m else 0.0
         stretch = float(rng.normal(0.0, a.speed_error_sigma)) if a.speed_error_sigma else 0.0
-        shift = int(rng.integers(-a.prior_shift_max_px, a.prior_shift_max_px + 1)) if a.prior_shift_max_px else 0
-        return LaneErrors(lateral_m=lateral, stretch=stretch, prior_shift_px=shift, rng=rng)
+        return LaneErrors(lateral_m=lateral, stretch=stretch, rng=rng)
 
     def _projection(self, sample: ScanSample, view: ScanView, errors: LaneErrors | None = None) -> ViewProjection:
         image = sample.views[view]
@@ -194,7 +185,6 @@ class VolumeDataset(Dataset):
         sample: ScanSample,
         view: ScanView,
         rng: np.random.Generator | None,
-        drop_prior: bool,
         errors: LaneErrors | None = None,
     ) -> torch.Tensor:
         data = sample.views[view].data
@@ -208,16 +198,7 @@ class VolumeDataset(Dataset):
         if view.modality != Modality.TRANSMISSION:
             return torch.from_numpy(np.clip(data[:1] / self.encoding.backscatter_max, 0.0, 1.0).astype(np.float32))
 
-        prior = None if drop_prior or not sample.priors else sample.priors.get(view)
-
-        if prior is not None and errors is not None and errors.prior_shift_px:
-            prior = replace(
-                prior,
-                reference=shifted_columns(prior.reference, shift=errors.prior_shift_px),
-                cavities=shifted_columns(prior.cavities, shift=errors.prior_shift_px),
-            )
-
-        return encode_view(data, view=view, spec=self.encoding, prior=prior)
+        return encode_view(data, view=view, spec=self.encoding)
 
     def _augmented_signal(self, data: NDArray, view: ScanView, rng: np.random.Generator) -> NDArray:
         a = self.augmentation
@@ -253,24 +234,6 @@ class VolumeDataset(Dataset):
             np.asarray(sizes, np.float32).reshape(-1, 3),
             np.asarray(labels, np.int64),
         )
-
-
-def shifted_columns(array: NDArray, shift: int) -> NDArray:
-    """`array` moved `shift` columns along its last axis (towards the front when positive), the edge column
-    repeated into the gap."""
-
-    if shift == 0:
-        return array
-
-    out = np.empty_like(array)
-
-    if shift > 0:
-        out[..., shift:], out[..., :shift] = array[..., :-shift], array[..., :1]
-
-    else:
-        out[..., :shift], out[..., shift:] = array[..., -shift:], array[..., -1:]
-
-    return out
 
 
 def dropped_lines(data: NDArray, rng: np.random.Generator, count_max: int) -> NDArray:

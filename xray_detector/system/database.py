@@ -1,16 +1,17 @@
 """Inspection record: every passage with its complete input data, for later review and re-analysis.
 
 SQLite database (one file per lane controller, WAL journal so the operator console can read while the lane
-writes). A passage row holds the searchable facts (time, lane, plate, vehicle model, alarm flags) and a JSON
-summary of the inspection result; the inputs are stored losslessly as compressed blobs next to it:
+writes). A passage row holds the searchable facts (time, lane, plate, recognised vehicle, alarm flags) and a
+JSON summary of the inspection result; the inputs are stored losslessly as compressed blobs next to it:
 
-    passages(id, recorded_at, lane, plate, plate_key, plate_confidence, model_id, model_confidence,
-             model_verified, alarm, evidence, summary)
+    passages(id, recorded_at, lane, plate, plate_key, plate_confidence, vehicle, vehicle_confidence, alarm,
+             summary)
     artifacts(passage_id, name, data, raw_bytes)     name: 'record' (JSON), 'view/<view>', 'camera/<position>'
 
 Scan views are recorded in the dataset's uint16 encoding (attenuation step 1.9e-4, far below detector noise);
 the codec itself is lossless. Records older than the retention period are removed by `purge_older_than`
-(data protection: plates and images are personal data).
+(data protection: plates and images are personal data). The plate and the vehicle come from the lane's optional
+add-ons (plate reader, vehicle identifier): empty when the lane runs without them.
 """
 
 import json
@@ -24,7 +25,7 @@ from typing import Any, Final
 
 from xray_detector.data.sample import ScanSample
 from xray_detector.data.storage import sample_arrays, sample_from_record, sample_record, to_jsonable
-from xray_detector.system.alarms import AlarmReason, Evidence
+from xray_detector.system.alarms import AlarmReason
 from xray_detector.system.codec import ArrayCodec, Filter
 
 SCHEMA: Final = """
@@ -35,11 +36,9 @@ CREATE TABLE IF NOT EXISTS passages (
     plate TEXT,
     plate_key TEXT,
     plate_confidence REAL NOT NULL,
-    model_id TEXT,
-    model_confidence REAL NOT NULL,
-    model_verified INTEGER NOT NULL,
+    vehicle TEXT,
+    vehicle_confidence REAL NOT NULL,
     alarm INTEGER NOT NULL,
-    evidence INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS passages_plate ON passages(plate_key);
@@ -53,11 +52,9 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 """
 RECORD_ARTIFACT: Final = "record"
-RECORDED_COLUMNS: Final = (
-    "recorded_at, lane, plate, plate_confidence, model_id, model_confidence, model_verified, alarm, evidence, summary"
-)
-ADDED_COLUMNS: Final = {"evidence": "INTEGER NOT NULL DEFAULT 0"}
-"""Columns added after the first schema version (added to older database files when opened)."""
+RECORDED_COLUMNS: Final = "recorded_at, lane, plate, plate_confidence, vehicle, vehicle_confidence, alarm, summary"
+SCHEMA_MARK: Final = "vehicle"
+"""A column only this schema has: database files written with model verification lack it."""
 PASSAGE_COLUMNS: Final = "id, " + RECORDED_COLUMNS
 DEFAULT_QUERY_LIMIT: Final = 100
 SCAN_CODEC: Final = ArrayCodec(Filter.SHUFFLE)
@@ -96,13 +93,12 @@ class PassageRecord:
     lane: str
     plate: str | None
     plate_confidence: float
-    model_id: str | None
-    model_confidence: float
-    model_verified: bool
+    vehicle: str | None
+    """The recognised make and model (None without a vehicle identifier, or when nothing was recognised)."""
+    vehicle_confidence: float
     alarm: AlarmReason
     summary: dict[str, Any]
-    """JSON-able inspection result (findings, occupancy, timings, software versions)."""
-    evidence: Evidence = Evidence.NONE
+    """JSON-able inspection result (detections, occupancy, timings, software versions)."""
 
 
 @dataclass(frozen=True)
@@ -112,12 +108,10 @@ class PassageSummary:
     lane: str
     plate: str | None
     plate_confidence: float
-    model_id: str | None
-    model_confidence: float
-    model_verified: bool
+    vehicle: str | None
+    vehicle_confidence: float
     alarm: AlarmReason
     summary: dict[str, Any]
-    evidence: Evidence = Evidence.NONE
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> PassageSummary:
@@ -127,12 +121,10 @@ class PassageSummary:
             lane=row["lane"],
             plate=row["plate"],
             plate_confidence=row["plate_confidence"],
-            model_id=row["model_id"],
-            model_confidence=row["model_confidence"],
-            model_verified=bool(row["model_verified"]),
+            vehicle=row["vehicle"],
+            vehicle_confidence=row["vehicle_confidence"],
             alarm=AlarmReason(row["alarm"]),
             summary=json.loads(row["summary"]),
-            evidence=Evidence(row["evidence"]),
         )
 
 
@@ -164,14 +156,11 @@ class InspectionDatabase:
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.execute("PRAGMA journal_mode = WAL")
         self.connection.executescript(SCHEMA)
-        self._add_missing_columns()
+        columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(passages)")}
 
-    def _add_missing_columns(self) -> None:
-        existing = {row["name"] for row in self.connection.execute("PRAGMA table_info(passages)")}
-
-        for name, definition in ADDED_COLUMNS.items():
-            if name not in existing:
-                self.connection.execute(f"ALTER TABLE passages ADD COLUMN {name} {definition}")
+        if SCHEMA_MARK not in columns:
+            self.connection.close()
+            raise ValueError(f"{self.path} was written with model verification (an earlier schema): use a new file")
 
     def __enter__(self) -> InspectionDatabase:
         return self
@@ -187,17 +176,15 @@ class InspectionDatabase:
 
         with self.connection:
             cursor = self.connection.execute(
-                f"INSERT INTO passages ({RECORDED_COLUMNS}, plate_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO passages ({RECORDED_COLUMNS}, plate_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     _timestamp(record.recorded_at),
                     record.lane,
                     record.plate,
                     record.plate_confidence,
-                    record.model_id,
-                    record.model_confidence,
-                    int(record.model_verified),
+                    record.vehicle,
+                    record.vehicle_confidence,
                     record.alarm.value,
-                    record.evidence.value,
                     json.dumps(to_jsonable(record.summary)),
                     plate_key(record.plate),
                 ),
@@ -251,19 +238,18 @@ class InspectionDatabase:
         since: datetime | None = None,
         until: datetime | None = None,
         alarm: AlarmReason | None = None,
-        evidence: Evidence | None = None,
         limit: int = DEFAULT_QUERY_LIMIT,
     ) -> list[PassageSummary]:
-        """Passages in a time window, newest first; `alarm` / `evidence` keep passages with any of those flags."""
-        flags = {column: flag.value for column, flag in (("alarm", alarm), ("evidence", evidence)) if flag is not None}
-        conditions = "".join(f" AND ({column} & ?) != 0" for column in flags)
+        """Passages in a time window, newest first; `alarm` keeps passages with any of those flags."""
+        condition = " AND (alarm & ?) != 0" if alarm is not None else ""
+        flags = (alarm.value,) if alarm is not None else ()
         rows = self.connection.execute(
-            f"SELECT {PASSAGE_COLUMNS} FROM passages WHERE recorded_at >= ? AND recorded_at <= ?{conditions} "
+            f"SELECT {PASSAGE_COLUMNS} FROM passages WHERE recorded_at >= ? AND recorded_at <= ?{condition} "
             "ORDER BY recorded_at DESC LIMIT ?",
             (
                 _timestamp(since or datetime.min.replace(tzinfo=UTC)),
                 _timestamp(until or datetime.max.replace(tzinfo=UTC)),
-                *flags.values(),
+                *flags,
                 limit,
             ),
         )

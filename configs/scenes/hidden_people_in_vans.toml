@@ -1,0 +1,22 @@
+# Hidden people in vans and SUVs, from a fixed set of bodies: for studying concealment of people.
+#   python -m xray_detector catalog        lists the model keys and the body numbers of every split
+#   python -m xray_detector generate --settings configs/scenes/hidden_people_in_vans.toml --out data/people/train --split train --count 300 --model-prior
+
+vehicle_models = ["dodge_caravan_1997", "ford_econoline_1999", "ford_explorer_2003", "toyota_venza_2009"]
+bodies = [0, 1, 2, 4, 5, 8, 9, 10, 11, 13, 14, 15, 17, 18, 19, 20, 21, 24, 25, 28]   # training bodies
+passenger_count = [0.5, 0.3, 0.2]
+
+[threats]
+hidden_person = 0.8
+weapon = 0.1
+explosive = 0.1
+max_items_per_class = 2
+
+[shielding]
+given_threat = 0.0        # no lead covers
+decoy = 0.0
+
+[zone_weights.hidden_person]
+cargo_area = 0.6
+rear_seat_area = 0.2
+false_floor = 0.2

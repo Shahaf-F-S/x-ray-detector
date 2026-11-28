@@ -15,7 +15,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
-import matplotlib
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
@@ -30,10 +29,6 @@ MANIFEST: Final = "manifest.json"
 SPLIT_ORDER: Final = ("train", "validation", "test")
 """Known split names, listed first and in this order; other dataset directories follow alphabetically."""
 INDEX_WORKERS: Final = 8
-RESIDUAL_RANGE: Final = 1.0
-"""High-energy attenuation difference shown at full colour in residual images."""
-CAVITY_TINT: Final = np.array([0.13, 0.83, 0.93])
-CAVITY_OPACITY: Final = 0.45
 DEFAULT_PAGE: Final = 200
 THREATS: Final = frozenset(c for c in DetectionClass if c.is_threat)
 
@@ -46,15 +41,6 @@ class ImageMode(Enum):
     HIGH = "high"
     """High-energy transmission in grey (bright = transparent)."""
     LOW = "low"
-    REFERENCE = "reference"
-    """The identified model's empty reference, registered to the scan (needs model priors)."""
-    RESIDUAL = "residual"
-    """Scan minus reference at high energy: red is added material, blue is missing material."""
-    CAVITIES = "cavities"
-    """The model's normally empty volumes projected onto the scan."""
-
-
-PRIOR_MODES: Final = frozenset({ImageMode.REFERENCE, ImageMode.RESIDUAL, ImageMode.CAVITIES})
 
 
 class LabelFilter(Enum):
@@ -156,7 +142,6 @@ class SplitIndex:
             "ready": self.ready,
             "views": manifest.get("views") or [],
             "cameras": bool(manifest.get("cameras")),
-            "model_prior": bool(manifest.get("prepared")),
             "base_seed": manifest.get("base_seed"),
         }
 
@@ -181,7 +166,7 @@ class SplitIndex:
         return json.loads(self._stem(sample_id).with_suffix(".json").read_text(encoding="utf-8"))
 
     def array(self, sample_id: int, key: str) -> NDArray | None:
-        """One stored array ('view/<name>', 'reference/<name>', 'cavities/<name>', 'camera/<position>')."""
+        """One stored array ('view/<name>', 'camera/<position>')."""
 
         with np.load(self._stem(sample_id).with_suffix(".npz")) as arrays:
             return arrays[key] if key in arrays.files else None
@@ -192,15 +177,7 @@ class SplitIndex:
         if stored is None:
             raise KeyError(f"sample {sample_id} has no {view.value} view")
 
-        scan = decode_image(view, stored)
-        reference = self.array(sample_id, key=f"reference/{view.value}") if mode in PRIOR_MODES else None
-        cavities = self.array(sample_id, key=f"cavities/{view.value}") if mode == ImageMode.CAVITIES else None
-
-        if mode in PRIOR_MODES and reference is None:
-            raise KeyError(f"sample {sample_id} has no model prior for {view.value}")
-
-        prior = decode_image(view, reference) if reference is not None else None
-        return png(render(scan, view=view, mode=mode, reference=prior, cavities=cavities))
+        return png(render(decode_image(view, stored), view=view, mode=mode))
 
     def camera_png(self, sample_id: int, position: str) -> bytes:
         frame = self.array(sample_id, key=f"camera/{position}")
@@ -217,9 +194,7 @@ class SplitIndex:
         return self.samples_dir / f"{sample_id:06d}"
 
 
-def render(
-    scan: NDArray, view: ScanView, mode: ImageMode, reference: NDArray | None = None, cavities: NDArray | None = None
-) -> NDArray:
+def render(scan: NDArray, view: ScanView, mode: ImageMode) -> NDArray:
     """(H, W, 3) or (H, W) image in 0..1 for one display mode."""
 
     if view.modality != Modality.TRANSMISSION:
@@ -229,26 +204,12 @@ def render(
         ImageMode.MATERIAL: lambda: dual_energy_rgb(scan),
         ImageMode.HIGH: lambda: _transmission_gray(scan[HIGH_ENERGY]),
         ImageMode.LOW: lambda: _transmission_gray(scan[LOW_ENERGY]),
-        ImageMode.REFERENCE: lambda: dual_energy_rgb(reference),
-        ImageMode.RESIDUAL: lambda: _residual_rgb(scan[HIGH_ENERGY] - reference[HIGH_ENERGY]),
-        ImageMode.CAVITIES: lambda: _tinted(_transmission_gray(scan[HIGH_ENERGY]), mask=cavities.astype(bool)),
     }
     return renderers[mode]()
 
 
 def _transmission_gray(attenuation: NDArray) -> NDArray:
     return np.exp(-np.clip(attenuation, 0.0, None) / DISPLAY_ATTENUATION)
-
-
-def _residual_rgb(difference: NDArray) -> NDArray:
-    colormap = matplotlib.colormaps["RdBu_r"]
-    return colormap(0.5 + 0.5 * np.clip(difference / RESIDUAL_RANGE, -1.0, 1.0))[..., :3]
-
-
-def _tinted(gray: NDArray, mask: NDArray) -> NDArray:
-    rgb = np.repeat(gray[..., None], 3, axis=-1)
-    rgb[mask] = (1 - CAVITY_OPACITY) * rgb[mask] + CAVITY_OPACITY * CAVITY_TINT
-    return rgb
 
 
 def png(image: NDArray) -> bytes:

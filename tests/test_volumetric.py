@@ -10,17 +10,15 @@ from xray_detector.cameras.camera import CameraPosition, CameraRig
 from xray_detector.cameras.person_detection import PersonDetection
 from xray_detector.cli import _augmentation, build_parser
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
-from xray_detector.detection.model_prior import ModelPriorProvider
-from xray_detector.detection.reference import ReferenceScans
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.volumetric.dataset import (
     CLASSES,
+    TRANSMISSION_CHANNELS,
     VIEWS,
     VolumeAugmentation,
     VolumeDataset,
     dropped_lines,
-    shifted_columns,
     volume_collate,
 )
 from xray_detector.volumetric.evaluation import PassageResult, average_precision, evaluate
@@ -33,6 +31,7 @@ from xray_detector.volumetric.occupancy import (
     SightLine,
     _credit_sight_lines,
     entry_distance,
+    roof_height_m,
 )
 from xray_detector.volumetric.training import EPOCH_REPORT, EPOCH_WEIGHTS, VolumeTrainer, VolumeTrainingConfig
 
@@ -48,9 +47,17 @@ def portal(preview_portal_spec):
 
 @pytest.fixture(scope="module")
 def samples(portal, cpu):
-    attach = ModelPriorProvider(ReferenceScans(portal, device=cpu)).attach
     simulator = SampleSimulator(SimulationConfig(portal=portal), device=cpu)
-    return [attach(simulator.simulate(i)) for i in (1, 2, 3)]
+    return [simulator.simulate(i) for i in (1, 2, 3)]
+
+
+def test_the_detector_sees_the_scan_alone(samples, portal):
+    item = VolumeDataset(samples, portal=portal, volume=COARSE)[0]
+    assert all(
+        image.shape[0] == (TRANSMISSION_CHANNELS if view.modality.value == "transmission" else 1)
+        for view, image in item.images.items()
+    )
+    assert TRANSMISSION_CHANNELS == 3  # Attenuation at both energies and the material proxy: no model prior.
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -191,7 +198,15 @@ def test_a_line_of_sight_credits_only_the_first_person_it_enters():
     assert persons[1].seen_by == ["left"] and persons[0].unseen
 
 
-def test_fusion_reports_a_person_the_cameras_should_see_but_do_not(samples):
+def test_the_roof_height_is_read_from_the_side_view(samples, portal):
+    for sample in samples:
+        geometry_height = sample.objects and max(o.center_m[2] + 0.5 * o.size_m[2] for o in sample.objects)
+        roof = roof_height_m(sample, portal=portal)
+        assert 1.0 < roof < 2.6
+        assert roof > geometry_height - 0.15  # The occupants are inside the vehicle (coarse preview scans).
+
+
+def test_fusion_reports_a_person_the_cameras_should_see_but_do_not(samples, portal):
     sample = next(s for s in samples if s.cameras is not None)
     occupant = next(o for o in sample.objects if o.label == DetectionClass.OCCUPANT)
     xray = Detections(
@@ -202,15 +217,17 @@ def test_fusion_reports_a_person_the_cameras_should_see_but_do_not(samples):
         class_scores=dict.fromkeys(CLASSES, 0.0),
     )
     fusion = OccupancyFusion(CameraRig())
-    model_id = sample.metadata.vehicle_model_id
-    unseen = fusion.fuse(xray, camera_detections=[], capture=sample.cameras, model_id=model_id)
+    roof = roof_height_m(sample, portal=portal)
+    unseen = fusion.fuse(xray, camera_detections=[], capture=sample.cameras, roof_height_m=roof)
     assert unseen.persons[0].expected_visible and unseen.alarm
+    unknown = fusion.fuse(xray, camera_detections=[], capture=sample.cameras, roof_height_m=None)
+    assert not unknown.persons[0].expected_visible  # No window line: only the X-ray's classes count.
     frame = sample.cameras.frames[CameraPosition.LEFT]
     seen_boxes = [p.box for p in frame.persons.values() if p.box is not None]
 
     if seen_boxes:
         detection = PersonDetection(camera=CameraPosition.LEFT, box=seen_boxes[0], score=0.9)
-        seen = fusion.fuse(xray, camera_detections=[detection], capture=sample.cameras, model_id=model_id)
+        seen = fusion.fuse(xray, camera_detections=[detection], capture=sample.cameras, roof_height_m=roof)
         assert seen.persons[0].seen_by
 
 
@@ -233,9 +250,7 @@ def test_trainer_writes_weights_and_a_report_every_epoch(samples, portal, tmp_pa
 
 def test_lane_error_modes_change_their_inputs_only(samples, portal):
     plain = VolumeDataset(samples, portal=portal, volume=COARSE, augmentation=VolumeAugmentation())
-    lane = VolumeAugmentation(
-        lateral_error_sigma_m=0.05, speed_error_sigma=0.01, prior_shift_max_px=3, dropped_lines_max=2
-    )
+    lane = VolumeAugmentation(lateral_error_sigma_m=0.05, speed_error_sigma=0.01, dropped_lines_max=2)
     errors = VolumeDataset(samples, portal=portal, volume=COARSE, augmentation=lane)
     a, b = plain[0], errors[0]
     # The geometry and labels come from the unchanged stream: only the projections and the signal differ.
@@ -244,10 +259,7 @@ def test_lane_error_modes_change_their_inputs_only(samples, portal):
     assert torch.equal(plain[0].grids, a.grids) and torch.equal(errors[0].grids, b.grids)
 
 
-def test_shifted_columns_and_dropped_lines():
-    row = np.arange(10.0)[None]
-    assert shifted_columns(row, shift=2).tolist() == [[0, 0, 0, 1, 2, 3, 4, 5, 6, 7]]
-    assert shifted_columns(row, shift=-3).tolist() == [[3, 4, 5, 6, 7, 8, 9, 9, 9, 9]]
+def test_dropped_lines_repeat_the_last_good_column():
     lost = dropped_lines(np.arange(50.0)[None], rng=np.random.default_rng(3), count_max=3)
     repeated = np.flatnonzero(np.diff(lost[0]) == 0)
     assert len(repeated) > 0 and np.all(np.diff(lost[0]) >= 0)
@@ -259,7 +271,6 @@ def test_the_command_line_sets_augmentation_modes():
     )
     augmentation = _augmentation(VolumeAugmentation(), args=args)
     assert augmentation.dropped_lines_max == 2 and augmentation.shift_m == (0.3, 0.06, 0.04)
-    assert augmentation.prior_dropout == VolumeAugmentation().prior_dropout
 
     with pytest.raises(SystemExit):
         _augmentation(
