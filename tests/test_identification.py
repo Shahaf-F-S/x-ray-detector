@@ -1,4 +1,4 @@
-"""License plates, plate reading, make / model recognition and the fan-geometry helpers they rely on."""
+"""License plates, plate reading, zero-shot make / model recognition and the fan-geometry helpers they rely on."""
 
 import re
 
@@ -7,20 +7,11 @@ import pytest
 import torch
 
 from xray_detector.cameras.camera import CameraCapture, CameraFrame, CameraPosition, ObjectVisibility, StopPose
-from xray_detector.cameras.identifier_evaluation import evaluate_identifier
-from xray_detector.cameras.identifier_training import FrameDataset, classifier_network
 from xray_detector.cameras.plate_reading import SimulatedPlateReader, SimulatedPlateReaderSpec
 from xray_detector.cameras.vehicle_identification import (
-    CLASSIFIER_MODEL_IDS,
-    CLASSIFIER_WEIGHTS,
-    IdentifierKind,
-    ImageVehicleIdentifier,
-    SimulatedIdentifierSpec,
-    SimulatedVehicleIdentifier,
+    NOT_IDENTIFIED,
     ZeroShotVehicleIdentifier,
-    classifier_input,
     letterboxed_input,
-    make_identifier,
     zero_shot_names,
 )
 from xray_detector.cameras.vehicle_labels import library_labels, open_vocabulary, read_vocabulary, vehicle_label
@@ -75,21 +66,6 @@ def test_simulated_reader_cannot_read_a_tiny_plate(rng):
     assert reader.read(_capture("12-345-67", visible_pixels=100)).text is None
 
 
-def test_identifier_ranks_the_true_model_first_within_its_family(rng):
-    identifier = SimulatedVehicleIdentifier(rng, SimulatedIdentifierSpec(accuracy=1.0, top_k=3))
-    identification = identifier.identify(_capture("", model_id="vehicle_suv/012"))
-    assert identification.label == vehicle_label("vehicle_suv/012") == identification.candidates[0][0]
-    assert len(identification.candidates) == 3
-    assert all(label.startswith("suv (procedural model") for label, _ in identification.candidates)
-    scores = [score for _, score in identification.candidates]
-    assert scores == sorted(scores, reverse=True)
-
-
-def test_identifier_without_ground_truth_returns_nothing(rng):
-    result = SimulatedVehicleIdentifier(rng).identify(_capture("", model_id=""))
-    assert result.label == "" and result.confidence == 0.0
-
-
 def test_rows_through_agrees_with_row_through_and_rejects_points_outside_the_fan():
     points = np.array([[0.3, 1.0], [-0.7, 0.4], [1.2, 1.5], [8.0, 0.5]])
     rows = TOP_FAN.rows_through(points)
@@ -103,13 +79,6 @@ def test_chords_through_a_rectangle():
     )
     assert chords[0] == pytest.approx(1.0)
     assert chords[1] == pytest.approx(0.0)
-
-
-def test_the_classifier_sees_the_frame_at_its_input_size():
-    grey = np.full((300, 480), 128, dtype=np.uint8)
-    colour = np.zeros((720, 1280, 3), dtype=np.uint8)
-    assert classifier_input(grey).shape == classifier_input(colour).shape == (1, 3, 224, 224)
-    assert torch.allclose(classifier_input(grey)[0, 0], classifier_input(grey)[0, 0, 0, 0])
 
 
 CAMRY, VENZA, VENZA_LOTUS = (
@@ -190,30 +159,5 @@ def test_letterboxing_keeps_the_whole_frame():
     assert float(image[0, 0, 30, 1]) > 0.9 and float(image[0, 0, 2, 30]) < 0.1  # Image in the middle, black bands.
 
 
-def test_the_classifier_reloads_from_its_run_and_names_with_the_labels(tmp_path):
-    torch.manual_seed(0)
-    torch.save(classifier_network(2, pretrained=False).state_dict(), tmp_path / CLASSIFIER_WEIGHTS)
-    (tmp_path / CLASSIFIER_MODEL_IDS).write_text(f"{CAMRY}\n{VENZA}\n", encoding="utf-8")
-    result = ImageVehicleIdentifier.from_run(tmp_path, device=torch.device("cpu")).identify(_front_capture())
-    assert result.label in (vehicle_label(CAMRY), vehicle_label(VENZA))
-    assert {c[0] for c in result.candidates} == {vehicle_label(CAMRY), vehicle_label(VENZA)}
-    dataset = FrameDataset(np.full((2, 30, 48), 100, dtype=np.uint8), classes=np.array([0, 1]), augment=True)
-    image, cls = dataset[1]
-    assert image.shape == (3, 224, 224) and cls == 1
-
-
-def test_identifiers_are_compared_on_the_same_terms(rng):
-    sedan, suv = "vehicle_sedan/004", "vehicle_suv/007"  # The tests have no converted vehicles.
-    report = evaluate_identifier(
-        "simulated",
-        build=lambda: SimulatedVehicleIdentifier(rng),
-        captures=[_front_capture(sedan), _front_capture(suv)],
-        library={vehicle_label(sedan)},
-    )
-    assert report.passages == 2 and 0.0 <= report.top1 <= report.topk <= 1.0
-    assert report.parameters_m == 0.0 and report.ms_per_frame >= 0.0
-    assert set(report.per_label_top1) == {vehicle_label(sedan), vehicle_label(suv)}
-    assert report.outside_library >= 0.5 * (report.top1 < 1.0)  # The SUV is not in this library.
-
-    with pytest.raises(ValueError, match="train-identifier"):
-        make_identifier(IdentifierKind.CLASSIFIER, rng=rng)
+def test_a_passage_without_a_front_frame_is_not_identified():
+    assert NOT_IDENTIFIED.label == "" and NOT_IDENTIFIED.confidence == 0.0 and NOT_IDENTIFIED.candidates == ()

@@ -9,6 +9,7 @@ __pycache__/
 /renders/
 /outputs/
 /records/
+/reports/
 # Third-party model downloads (large; their own licences)
 /external/
 /backups/

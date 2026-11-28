@@ -1,11 +1,10 @@
-"""One naming of vehicle models for every identifier: the make, model and year a camera recognises.
+"""The vehicle names of the zero-shot identifier: the make, model and year a camera recognises.
 
 Each converted vehicle model carries a recognition label (`VehicleSource.recognition_label`, e.g. "2012 Toyota
 Camry"); models with the same exterior share one ("2009 Toyota Venza" for the baseline Venza and its two Lotus
-low-mass variants), since a camera cannot tell them apart. All identifiers report their result with these labels,
-so a closed-set classifier, the simulated recognizer and the open-vocabulary zero-shot identifier name a library
-vehicle identically, and the evaluation compares them on the same terms. An open vocabulary file
-(`configs/vehicle_names.txt`) adds vehicles the library has no model of.
+low-mass variants), since a camera cannot tell them apart. The identifier's vocabulary is an open vocabulary file
+(`configs/vehicle_names.txt`, vehicles seen on the road) plus these labels, so that simulated passages are named
+exactly.
 """
 
 from collections.abc import Sequence

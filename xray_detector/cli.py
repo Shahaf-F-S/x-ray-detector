@@ -12,10 +12,8 @@ view      browse stored datasets and the vehicle / body models in a local web vi
 train-volume     train the 3-D detector on all views of a stored dataset
 evaluate-volume  evaluate a 3-D detector: 3-D average precision, passage-level detection, camera fusion
 report    read an evaluate-volume report in plain language
-train-identifier     train the closed-set vehicle classifier on stored front frames
-evaluate-identifier  compare vehicle identifiers (simulated, classifier, zero-shot): accuracy, speed, memory
 live      run the real-time lane: a live (simulated or replayed) feed through the 3-D detector, with optional
-          add-ons (plate reader, vehicle identifier, camera occupancy fusion, inspection database)
+          add-ons (plate reader, zero-shot vehicle identifier, camera occupancy fusion, inspection database)
 """
 
 import argparse
@@ -23,26 +21,15 @@ import json
 from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from functools import partial
 from pathlib import Path
 
 import anny
 import numpy as np
 import torch
 
-from xray_detector.cameras.identifier_evaluation import describe_identifiers, evaluate_identifier, stored_captures
-from xray_detector.cameras.identifier_training import IdentifierTrainingConfig, train_image_identifier
 from xray_detector.cameras.person_detection import KeypointPersonDetector, PersonDetector, SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import FastAlprPlateReader, PlateReader, SimulatedPlateReader
-from xray_detector.cameras.vehicle_identification import (
-    CLASSIFIER_MODEL_IDS,
-    CLASSIFIER_WEIGHTS,
-    IdentifierKind,
-    IdentifierOptions,
-    VehicleIdentifier,
-    make_identifier,
-)
-from xray_detector.cameras.vehicle_labels import library_labels
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.generation import generate_dataset
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.storage import SampleStore, StoredSamples
@@ -76,9 +63,6 @@ from xray_detector.volumetric.training import VolumeTrainer, VolumeTrainingConfi
 from xray_detector.volumetric.training import make_loader as make_volume_loader
 
 DEFAULT_DATABASE = "records/inspections.sqlite"
-LIBRARY_ONLY = "zero-shot-library"
-"""Evaluation variant: the zero-shot identifier over the library's labels only (no open vocabulary)."""
-EMPTY_VOCABULARY = Path(__file__).resolve().parents[1] / "configs" / "empty_vocabulary.txt"
 
 
 class PlateReaderKind(Enum):
@@ -397,7 +381,9 @@ def cmd_live(args: argparse.Namespace) -> None:
         report=args.report,
         false_alarm_rate=args.false_alarm_rate,
         plate_reader=_plate_reader(args),
-        identifier=_identifier(args, device=device),
+        identifier=ZeroShotVehicleIdentifier.from_vocabulary(args.vocabulary, device=device)
+        if args.identify_vehicles
+        else None,
         person_detector=_person_detector(args, device=device),
         database=args.db,
         capture=args.capture,
@@ -428,16 +414,6 @@ def _plate_reader(args: argparse.Namespace) -> PlateReader | None:
     return FastAlprPlateReader()
 
 
-def _identifier(args: argparse.Namespace, device: torch.device) -> VehicleIdentifier | None:
-    """The vehicle identifier add-on of `live` (None without --identifier)."""
-
-    if args.identifier is None:
-        return None
-
-    kind = IdentifierKind(args.identifier)
-    return make_identifier(kind, rng=np.random.default_rng(args.seed), options=_identifier_options(args), device=device)
-
-
 def _person_detector(args: argparse.Namespace, device: torch.device) -> PersonDetector | None:
     """The camera person detector of `live`'s occupancy fusion (None without --person-detector)."""
 
@@ -450,52 +426,10 @@ def _person_detector(args: argparse.Namespace, device: torch.device) -> PersonDe
     return KeypointPersonDetector(device=device)
 
 
-def _identifier_options(args: argparse.Namespace) -> IdentifierOptions:
-    return IdentifierOptions(classifier_run=args.classifier_run, vocabulary=args.vocabulary)
-
-
-def cmd_train_identifier(args: argparse.Namespace) -> None:
-    config = IdentifierTrainingConfig(epochs=args.epochs, batch_size=args.batch_size, learning_rate=args.lr)
-    train_image_identifier(args.train, validation=args.val, out=args.out, config=config)
-    print(f"wrote {Path(args.out) / CLASSIFIER_WEIGHTS} and {Path(args.out) / CLASSIFIER_MODEL_IDS}")
-
-
-def cmd_evaluate_identifier(args: argparse.Namespace) -> None:
-    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    captures = list(stored_captures(args.data))
-    library = set(library_labels())
-    reports = []
-
-    for name in args.identifier:
-        options = _identifier_options(args)
-
-        if name == LIBRARY_ONLY:
-            options = replace(options, vocabulary=EMPTY_VOCABULARY)
-
-        kind = IdentifierKind.ZERO_SHOT if name == LIBRARY_ONLY else IdentifierKind(name)
-        build = partial(make_identifier, kind, rng=np.random.default_rng(args.seed), options=options, device=device)
-        reports.append(evaluate_identifier(name, build=build, captures=captures, library=library, device=device))
-        print(describe_identifiers(reports[-1:]), flush=True)
-
-    print("\n" + describe_identifiers(reports))
-
-    if args.report:
-        Path(args.report).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.report).write_text(json.dumps([r.summary() for r in reports], indent=2), encoding="utf-8")
-        print(f"\nwrote {args.report}")
-
-
 def _add_simulation_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--seed", type=int, default=0, help="base seed of the simulation")
     p.add_argument("--scale", type=float, default=1.0, help="detector sampling coarsening (1 = reference)")
     p.add_argument("--settings", help="scene settings file (TOML or JSON; python -m xray_detector settings)")
-
-
-def _add_identifier_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--classifier-run", help="a train-identifier run folder (the classifier)")
-    p.add_argument(
-        "--vocabulary", help="open vocabulary of the zero-shot identifier (default: configs/vehicle_names.txt)"
-    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -542,11 +476,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="add-on: read the license plate for the record (simulated: simulated or replayed passages only)",
     )
     p.add_argument(
-        "--identifier",
-        choices=[k.value for k in IdentifierKind],
-        help="add-on: recognise the make and model for the record (zero-shot: any vehicle of its vocabulary)",
+        "--identify-vehicles",
+        action="store_true",
+        help="add-on: name the make and model with the zero-shot identifier, recorded with the passage (--db)",
     )
-    _add_identifier_arguments(p)
+    p.add_argument(
+        "--vocabulary", help="vehicle names of the zero-shot identifier (default: configs/vehicle_names.txt)"
+    )
     p.add_argument(
         "--person-detector",
         choices=[k.value for k in PersonDetectorKind],
@@ -556,30 +492,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--capture", help="keep every passage as a sample in this dataset folder")
     p.add_argument("--device", default=None, help="cuda / cpu (default: cuda if available)")
     p.set_defaults(func=cmd_live)
-
-    p = sub.add_parser("train-identifier", help="train the closed-set vehicle classifier on stored front frames")
-    p.add_argument("--train", required=True)
-    p.add_argument("--val", required=True)
-    p.add_argument("--out", default="runs/identifier")
-    p.add_argument("--epochs", type=int, default=IdentifierTrainingConfig().epochs)
-    p.add_argument("--batch-size", type=int, default=IdentifierTrainingConfig().batch_size)
-    p.add_argument("--lr", type=float, default=IdentifierTrainingConfig().learning_rate)
-    p.set_defaults(func=cmd_train_identifier)
-
-    p = sub.add_parser("evaluate-identifier", help="compare vehicle identifiers: accuracy, speed, memory")
-    p.add_argument("--data", required=True, help="a stored split with camera frames")
-    p.add_argument(
-        "--identifier",
-        nargs="+",
-        default=[k.value for k in IdentifierKind],
-        choices=[k.value for k in IdentifierKind] + [LIBRARY_ONLY],
-        help=f"identifiers to compare ({LIBRARY_ONLY}: zero-shot over the library's labels only)",
-    )
-    _add_identifier_arguments(p)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--device", default=None)
-    p.add_argument("--report", help="write the reports as JSON")
-    p.set_defaults(func=cmd_evaluate_identifier)
 
     p = sub.add_parser("generate", help="simulate a dataset to disk")
     _add_simulation_arguments(p)

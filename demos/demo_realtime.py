@@ -6,8 +6,9 @@ position, the stop cameras' frames and, per view, blocks of raw detector lines. 
 1. wraps that feed to show the event stream a real controller must deliver (the integration contract);
 2. assembles every passage from its events (calibration, speed integration, resampling onto the program's grid);
 3. analyses passages in the inspector's worker thread while the next one is acquired: the 3-D detector at the
-   operating point of its evaluation report and, with --add-ons, the lane's optional add-ons (plate reader,
-   vehicle identifier and the occupancy fusion with the stop cameras, here their simulated sensor models);
+   operating point of its evaluation report and, with --add-ons, the lane's optional add-ons: the plate reader
+   and the occupancy fusion with the stop cameras (their simulated sensor models here) and, with
+   --identify-vehicles, the zero-shot vehicle identifier, whose make and model go into the record;
 4. renders each passage with an alarm, its detections projected into every view, and prints a tally.
 
 Nothing in the analysis needs the vehicle's make or model: the passage is assembled from the controller's events
@@ -27,7 +28,7 @@ import numpy as np
 
 from xray_detector.cameras.person_detection import SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import SimulatedPlateReader
-from xray_detector.cameras.vehicle_identification import SimulatedVehicleIdentifier
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.simulation import SimulationConfig
 from xray_detector.data.visualization import plot_sample
 from xray_detector.realtime import (
@@ -91,7 +92,8 @@ def main() -> None:
     parser.add_argument("--report", help="the detector's evaluate-volume report (operating thresholds)")
     parser.add_argument("--replay", help="a stored dataset split to deliver as the live feed (default: simulate)")
     parser.add_argument("--count", type=int, default=4)
-    parser.add_argument("--add-ons", action="store_true", help="plate reader, vehicle identifier, occupancy fusion")
+    parser.add_argument("--add-ons", action="store_true", help="plate reader and occupancy fusion (simulated)")
+    parser.add_argument("--identify-vehicles", action="store_true", help="the zero-shot vehicle identifier add-on")
     parser.add_argument("--out", default="renders/live")
     parser.add_argument("--device", default=None)
     args = parser.parse_args()
@@ -109,7 +111,7 @@ def main() -> None:
         weights=args.weights,
         report=args.report,
         plate_reader=SimulatedPlateReader(rng) if args.add_ons else None,
-        identifier=SimulatedVehicleIdentifier(rng) if args.add_ons else None,
+        identifier=ZeroShotVehicleIdentifier.from_vocabulary() if args.identify_vehicles else None,
         person_detector=SimulatedPersonDetector(rng) if args.add_ons else None,
         device=args.device,
     )

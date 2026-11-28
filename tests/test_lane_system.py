@@ -6,11 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
+import torch
 
 from xray_detector.cameras.camera import CameraRig, CameraRigSpec
 from xray_detector.cameras.person_detection import SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import SimulatedPlateReader
-from xray_detector.cameras.vehicle_identification import SimulatedVehicleIdentifier
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.scanner.geometry import ScanView
 from xray_detector.scene.labels import DetectionClass
@@ -25,6 +26,19 @@ SMALL_CAMERAS = CameraRigSpec(cameras=tuple(replace(c, resolution=(96, 60)) for 
 VEHICLE = "2012 Toyota Camry"
 MIN_ROOF_M, MAX_ROOF_M = 1.0, 2.6
 """Roof heights of passenger vehicles and vans."""
+OTHER_VEHICLE = "Honda Civic"
+
+
+class _SeesTheCamry:
+    """A vision-language stub: texts naming VEHICLE and the front frame share one direction, others another."""
+
+    input_size, mean, std = 32, (0.5, 0.5, 0.5), (0.25, 0.25, 0.25)
+
+    def encode_texts(self, texts):
+        return torch.tensor([[1.0, 0.0] if VEHICLE in text else [0.0, 1.0] for text in texts])
+
+    def encode_images(self, images):
+        return torch.tensor([[1.0, 0.0]])
 
 
 @pytest.fixture(scope="module")
@@ -156,7 +170,9 @@ def test_pipeline_with_every_add_on_inspects_and_records_a_passage(sample, porta
         pipeline = InspectionPipeline(
             GroundTruthDetector(),
             plate_reader=SimulatedPlateReader(np.random.default_rng(0)),
-            identifier=SimulatedVehicleIdentifier(np.random.default_rng(1)),
+            identifier=ZeroShotVehicleIdentifier(
+                [VEHICLE, OTHER_VEHICLE], encoder=_SeesTheCamry(), device=torch.device("cpu")
+            ),
             person_detector=SimulatedPersonDetector(np.random.default_rng(2)),
             rig=CameraRig(SMALL_CAMERAS, cpu),
             portal=portal_spec,
@@ -167,7 +183,7 @@ def test_pipeline_with_every_add_on_inspects_and_records_a_passage(sample, porta
         again = pipeline.inspect(database.load_sample(result.passage_id), record=False)
 
     assert result.plate is not None and result.identification is not None
-    assert result.vehicle and result.identification.candidates[0][0] == result.vehicle
+    assert result.vehicle == VEHICLE and result.identification.candidates[0][0] == result.vehicle
     assert MIN_ROOF_M < result.roof_height_m < MAX_ROOF_M
     assert len(result.detections.detections) == len(sample.objects)
     assert set(result.view_boxes) == set(VIEWS)

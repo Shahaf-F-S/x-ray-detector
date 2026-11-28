@@ -3,14 +3,15 @@
 Three kinds of passage are simulated: benign traffic, contraband in a normally empty space of the vehicle (door,
 roof liner, dashboard, bumper, engine bay; half of it inside lead), and a hidden person. Each passage goes
 through the 3-D detector, which reads the scan alone, and the pipeline's add-ons: the occupancy fusion with the
-stop cameras, the plate reader and the vehicle identifier (simulated sensor models here). Alarms, the plate, the
-recognised vehicle and the complete inputs are recorded in a compressed SQLite database, which is then searched by
-plate (tolerating a misread) and one passage is re-analysed from its record.
+stop cameras and the plate reader (simulated sensor models here) and, with --identify-vehicles, the zero-shot vehicle
+identifier. Alarms, the plate, the recognised vehicle and the complete inputs are recorded in a compressed SQLite
+database, which is then searched by plate (tolerating a misread) and one passage is re-analysed from its record.
 
 The detector is the ground-truth oracle unless trained weights are given, which isolates the rest of the lane.
 
     python demos/demo_inspection.py --out outputs
     python demos/demo_inspection.py --weights runs/volume/best.pt --report runs/volume/test_report.json
+    python demos/demo_inspection.py --identify-vehicles             # needs pip install .[openclip]
 """
 
 import argparse
@@ -22,7 +23,7 @@ import torch
 
 from xray_detector.cameras.person_detection import SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import SimulatedPlateReader
-from xray_detector.cameras.vehicle_identification import SimulatedVehicleIdentifier
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.visualization import plot_sample
 from xray_detector.scanner.portal import PortalSpec
@@ -68,10 +69,8 @@ SCENARIOS: Final = {
 
 
 def describe(result: InspectionResult) -> None:
-    print(
-        f"  plate {result.plate.text} ({result.plate.confidence:.2f}), vehicle {result.vehicle} "
-        f"({result.identification.confidence:.2f}), roof {result.roof_height_m:.2f} m"
-    )
+    vehicle = f", vehicle {result.vehicle} ({result.identification.confidence:.2f})" if result.identification else ""
+    print(f"  plate {result.plate.text} ({result.plate.confidence:.2f}){vehicle}, roof {result.roof_height_m:.2f} m")
     print(
         f"  alarm: {[r.name for r in result.alarm] or 'none'}"
         f" -> {'SECONDARY INSPECTION' if result.secondary_inspection else 'REFER' if result.referred else 'clear'}"
@@ -100,6 +99,7 @@ def main() -> None:
     parser.add_argument("--out", default="outputs")
     parser.add_argument("--weights", help="trained 3-D detector (default: the ground-truth oracle)")
     parser.add_argument("--report", help="the detector's evaluate-volume report (operating thresholds)")
+    parser.add_argument("--identify-vehicles", action="store_true", help="add the zero-shot vehicle identifier")
     args = parser.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -121,7 +121,7 @@ def main() -> None:
         pipeline = InspectionPipeline(
             detector_for(args.weights, report=args.report, device=device),
             plate_reader=SimulatedPlateReader(rng),
-            identifier=SimulatedVehicleIdentifier(rng),
+            identifier=ZeroShotVehicleIdentifier.from_vocabulary(device=device) if args.identify_vehicles else None,
             person_detector=SimulatedPersonDetector(rng),
             rig=first.rig,
             portal=portal,

@@ -26,7 +26,7 @@ import torch
 from xray_detector.cameras.camera import CameraRig
 from xray_detector.cameras.person_detection import PersonDetector
 from xray_detector.cameras.plate_reading import PlateReader
-from xray_detector.cameras.vehicle_identification import VehicleIdentifier
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.sample import LIVE_SPLIT, ScanSample
 from xray_detector.data.storage import SampleStore
 from xray_detector.realtime.acquisition import PassageAssembler
@@ -140,7 +140,7 @@ class LiveInspector:
         report: str | Path | None = None,
         false_alarm_rate: float = DEFAULT_FALSE_ALARM_RATE,
         plate_reader: PlateReader | None = None,
-        identifier: VehicleIdentifier | None = None,
+        identifier: ZeroShotVehicleIdentifier | None = None,
         person_detector: PersonDetector | None = None,
         database: str | Path | None = None,
         capture: str | Path | None = None,
@@ -149,8 +149,9 @@ class LiveInspector:
         on_result: Callable[[LiveResult], None] | None = None,
     ) -> LiveInspector:
         """The usual setup: the trained 3-D detector (`weights`, operated at the thresholds of its evaluation
-        `report` for `false_alarm_rate`) with the add-ons given: a plate reader, a vehicle identifier
-        (`make_identifier`), a camera person detector (the occupancy fusion), and the inspection `database`."""
+        `report` for `false_alarm_rate`) with the add-ons given: a plate reader, the zero-shot vehicle identifier
+        (its make and model go into the record), a camera person detector (the occupancy fusion), and the inspection
+        `database`."""
         portal = portal or PortalSpec()
         device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         detector = VolumeScanDetector.from_weights(

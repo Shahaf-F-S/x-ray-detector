@@ -4,7 +4,7 @@
     cameras + 3-D     -> occupancy fusion (add-on)        -> persons in the cabin the stop cameras should see but
                                                              do not
     plate camera      -> plate reader (add-on, ALPR)      -> registration number, for the record
-    front camera      -> vehicle identifier (add-on, MMR) -> make and model, for the record
+    front camera      -> zero-shot identifier (add-on)    -> make and model, for the record
     all of the above  -> alarm reasons, and the whole input recorded (compressed) with the result
 
 The scan analysis needs nothing about the vehicle's make or model: the detector reads the scan alone, and the
@@ -15,7 +15,7 @@ plate's registration.
     pipeline = InspectionPipeline(
         VolumeScanDetector.from_weights("runs/volume/best.pt", report="runs/volume/test_report.json"),
         plate_reader=FastAlprPlateReader(),                    # add-ons: any of them, or none
-        identifier=ZeroShotVehicleIdentifier(zero_shot_names()),
+        identifier=ZeroShotVehicleIdentifier.from_vocabulary(),
         person_detector=KeypointPersonDetector(),
         rig=CameraRig(),
         database=InspectionDatabase("records/inspections.sqlite"),
@@ -34,7 +34,11 @@ from xray_detector import __version__
 from xray_detector.cameras.camera import OCCUPANT_CAMERAS, CameraRig
 from xray_detector.cameras.person_detection import PersonDetector
 from xray_detector.cameras.plate_reading import PlateReader, PlateReading
-from xray_detector.cameras.vehicle_identification import NOT_IDENTIFIED, VehicleIdentification, VehicleIdentifier
+from xray_detector.cameras.vehicle_identification import (
+    NOT_IDENTIFIED,
+    VehicleIdentification,
+    ZeroShotVehicleIdentifier,
+)
 from xray_detector.data.sample import ScanSample, ViewBoxes
 from xray_detector.data.storage import to_jsonable
 from xray_detector.scanner.geometry import ScanView
@@ -165,15 +169,15 @@ class InspectionPipeline:
         self,
         detector: PassageDetector,
         plate_reader: PlateReader | None = None,
-        identifier: VehicleIdentifier | None = None,
+        identifier: ZeroShotVehicleIdentifier | None = None,
         person_detector: PersonDetector | None = None,
         rig: CameraRig | None = None,
         portal: PortalSpec | None = None,
         database: InspectionDatabase | None = None,
         settings: PipelineSettings = PipelineSettings(),
     ) -> None:
-        """Add-ons: `plate_reader` (ALPR), `identifier` (make and model), and `person_detector` with the camera
-        `rig` (the occupancy fusion); `database` records every passage. `portal` is the scanner the passages come
+        """Add-ons: `plate_reader` (ALPR), `identifier` (make and model, recorded with the passage), and
+        `person_detector` with the camera `rig` (the occupancy fusion); `database` records every passage. `portal` is the scanner the passages come
         from (default: the reference portal)."""
         self.detector, self.plate_reader, self.identifier = detector, plate_reader, identifier
         self.person_detector, self.database, self.settings = person_detector, database, settings
