@@ -1,12 +1,12 @@
-.venv/
+/.venv/
 __pycache__/
-*.egg-info/
-.pytest_cache/
+/*.egg-info/
+/.pytest_cache/
 # Generated datasets, training runs and renders (large; security-sensitive, spec section 7)
-
-runs/
-renders/
-outputs/
-records/
+/data/
+/runs/
+/renders/
+/outputs/
+/records/
 # Third-party model downloads (large; their own licences)
-external/
+/external/
