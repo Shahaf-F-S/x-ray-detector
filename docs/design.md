@@ -7,8 +7,9 @@ types every component agrees on, and the entry points. The [README](../README.md
 Two rules shape the design:
 - **The detector reads the scan alone.** Nothing at inspection time knows the vehicle's make or model. The
   vehicle library's 3-D models build the training scenes (cabins, seats, hiding places) and nothing else.
-- **Everything around the detector is an optional add-on:** the plate reader, the vehicle identifier and the
-  occupancy fusion with the stop cameras. A lane runs with any of them, or none.
+- **Everything around the detector is an optional add-on:** the plate reader and the zero-shot vehicle
+  identifier, whose results go into the inspection record, and the occupancy fusion with the stop cameras. A
+  lane runs with any of them, or none.
 
 ## 1. Components and data flow
 
@@ -35,7 +36,7 @@ flowchart LR
         pipeline --> detector["VolumeScanDetector<br/>volumetric.inference"]
         subgraph addons["optional add-ons"]
             plate["PlateReader<br/>cameras.plate_reading"]
-            mmr["VehicleIdentifier<br/>cameras.vehicle_identification"]
+            mmr["ZeroShotVehicleIdentifier<br/>cameras.vehicle_identification"]
             fusion["OccupancyFusion + PersonDetector<br/>volumetric.occupancy"]
         end
         pipeline --> addons
@@ -54,7 +55,7 @@ flowchart LR
 | `importers` | Converting downloaded models | `import_vehicle`, `import_threat`, `rig_anatomy`, `read_meshes` (FBX) |
 | `scene` | What a vehicle contains | `SceneRandomizer`, `RandomizationConfig`, `load_scene_settings`, `AssetLibrary`, `Scene`, `SceneObject`, `NORMALLY_EMPTY` |
 | `scanner` | The portal's physics | `PortalSpec`, `Portal.scan`, `output_grid`, `TransmissionSimulator`, `BackscatterSimulator`, `VehicleMotion` |
-| `cameras` | Stop cameras and the add-ons' networks | `CameraRig`, `CameraCapture`, `PlateReader`, `VehicleIdentifier` (`ZeroShotVehicleIdentifier`, `ImageVehicleIdentifier`, `SimulatedVehicleIdentifier`), `vehicle_label`, `PersonDetector`, `HeadRays` |
+| `cameras` | Stop cameras and the add-ons' networks | `CameraRig`, `CameraCapture`, `PlateReader`, `ZeroShotVehicleIdentifier`, `zero_shot_names`, `vehicle_label`, `PersonDetector`, `HeadRays` |
 | `data` | Passages: simulation, storage, plots, summaries | `ScanSample`, `SampleSimulator`, `generate_dataset`, `SampleStore`, `StoredSamples`, `plot_sample`, `describe_dataset` |
 | `detection` | The detector's view encoding; material separability | `encode_view`, `EncodingSpec`, `signatures`, `compare` |
 | `volumetric` | The 3-D detector and the occupancy fusion | `VolumeDataset`, `VolumeDetector`, `VolumeTrainer`, `decode`, `evaluate`, `VolumeScanDetector`, `project_detections`, `OccupancyFusion`, `roof_height_m` |
@@ -160,7 +161,7 @@ classDiagram
 | Scan image | `ViewImage.data`, float32 (channels, rows, columns). Transmission has two channels: low- and high-energy attenuation A = −ln(I/I₀). Backscatter has one: counts relative to a thick water target. Columns run rear to front on the view's fixed output grid (`output_grid`); rows follow the detector path. |
 | Detector input | The scan alone: three channels per transmission view (both energies and a material proxy) and one per backscatter view (`detection.encoding`). |
 | Boxes in a view | `ViewBoxes` = (boxes (N, 4) in pixel-edge coordinates x0, y0, x1, y1; labels as `DetectionClass` values; scores). Ground truth (`ScanSample.targets`) and projected detections (`project_detections`) use it. |
-| Vehicle model | Only the simulation knows it: `SampleMetadata.vehicle_model_id` is ground truth, empty for a live passage, and nothing at inspection time reads it. The vehicle identifier add-on names vehicles with recognition labels (`vehicle_label`; look-alikes share one): `VehicleIdentification(label, confidence, candidates)`. |
+| Vehicle model | Only the simulation knows it: `SampleMetadata.vehicle_model_id` is ground truth, empty for a live passage, and nothing at inspection time reads it. The zero-shot vehicle identifier add-on names vehicles from its vocabulary (`configs/vehicle_names.txt` plus the library's recognition labels, `vehicle_label`): `VehicleIdentification(label, confidence, candidates)`, recorded with the passage. |
 | Classes | `DetectionClass` everywhere: annotations, training targets, decoded detections, reports, alarms. Only `volumetric.objective` maps classes to heat-map channels (`CHANNEL_OF`). |
 | Operating point | A class is flagged when its passage score is above the threshold the evaluation report gives for a false-alarm rate. `evaluate` measures with this rule, and `PassageDetections.flagged` applies it. |
 | Decisions | `AlarmReason` flags. Security alarms (`THREAT`, `HIDDEN_PERSON`, `HEAVY_METAL`, `OCCUPANCY`) send the vehicle to secondary inspection; the referral `UNREAD_PLATE` (only with the plate reader add-on) goes to the officer. |
@@ -259,10 +260,9 @@ sequenceDiagram
 | Look at passages | `info`, `render`, `view` | `SampleStore.read`, `describe_sample`, `describe_dataset`, `plot_sample`, `plot_cameras` |
 | Train | `train-volume [--augment NAME=VALUE ...] [--init WEIGHTS]` | `VolumeTrainer(VolumeDataset(StoredSamples(...), augmentation=VolumeAugmentation(...)), ...).train()` |
 | Evaluate | `evaluate-volume`, `report` | `predict`, `evaluate`, `evaluate_occupancy`, `describe_report` |
-| Choose and compare vehicle identifiers | `train-identifier`, `evaluate-identifier`, `live --identifier` | `make_identifier(IdentifierKind, rng, options)`, `train_image_identifier`, `evaluate_identifier` |
-| Recognise the vehicle model | `demos/demo_vehicle_identification.py` | `VehicleIdentifier.identify(capture)` → `VehicleIdentification`; `classifier_input`, `letterboxed_input` |
+| Recognise the vehicle model (for the record) | `live --identify-vehicles`, `demos/demo_vehicle_identification.py` | `ZeroShotVehicleIdentifier.from_vocabulary().identify(capture)` → `VehicleIdentification`; `letterboxed_input` |
 | Detect in one passage | — | `VolumeScanDetector.from_weights(...).detect(sample)` |
-| Inspect a passage (whole lane) | `live [--plate-reader KIND] [--identifier KIND] [--person-detector KIND]` | `InspectionPipeline(detector, plate_reader=..., identifier=..., person_detector=..., rig=...).inspect(sample)` |
+| Inspect a passage (whole lane) | `live [--plate-reader KIND] [--identify-vehicles] [--person-detector KIND] [--db FILE]` | `InspectionPipeline(detector, plate_reader=..., identifier=..., person_detector=..., rig=...).inspect(sample)` |
 | Run a live lane | `live` | `Lane(feed, LiveInspector.create(...)).run()` |
 | Query records | `records` | `InspectionDatabase.find_by_plate`, `.passages`, `.load_sample` |
 | Material signatures | `separability` | `signatures`, `compare` |

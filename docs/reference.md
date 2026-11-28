@@ -249,11 +249,8 @@ There is no separate "not inspectable" referral: without a reference of the empt
 
 The lane pipeline's add-ons read the stop cameras. Their results are recorded with the passage (plate, recognised vehicle); the scan analysis does not use them.
 - **License plate reading** (`cameras/plate_reading.py`) reads the plate camera. `FastAlprPlateReader` wraps the open-source fast-alpr (YOLO plate detector + OCR, `pip install .[alpr]`; its weights download on first use and were not run here). `SimulatedPlateReader` is its sensor model. An unread plate refers the vehicle (`UNREAD_PLATE`).
-- **Make / model recognition** (`cameras/vehicle_identification.py`) reads the front camera and names the vehicle, with ranked alternatives, using the library's recognition labels (`cameras/vehicle_labels.py`).
-  - `ZeroShotVehicleIdentifier` is an OpenCLIP ViT-L/14 that compares the frame with text prompts over an open vocabulary (`configs/vehicle_names.txt` plus the library's labels), so it names cars outside the library.
-  - `ImageVehicleIdentifier` is a ResNet-50 trained on labelled front frames (`train-identifier`; closed set).
-  - `SimulatedVehicleIdentifier` is a sensor model for simulated passages: 93 % top-1, confusions within the same family.
-  - On the 500 simulated test passages (`evaluate-identifier`), the classifier names the vehicle right 97 % of the time, at 35 ms per frame and 107 MB of GPU memory. The zero-shot identifier is near chance there, at 122 ms and 2 to 3 GB. The simulator's untextured renders lack the paint, badges and grilles it recognises cars by, so only real camera frames can judge it.
+- **Make / model recognition** (`cameras/vehicle_identification.py`): `ZeroShotVehicleIdentifier`, an OpenCLIP ViT-L/14, reads the front camera and names the vehicle, with ranked alternatives. It compares the frame with text prompts over an open vocabulary (`configs/vehicle_names.txt` plus the library's recognition labels, `cameras/vehicle_labels.py`), so it needs no training and names cars outside the library. The label and its confidence are recorded with the passage.
+  - On the 500 simulated test passages it is near chance (1.8 % right; 9.4 % over the library's 16 labels alone, against 6 % chance), at 122 ms per frame and about 3 GB of GPU memory. The simulator's untextured renders lack the paint, badges and grilles it recognises cars by, so only real camera frames can judge it.
 - **The occupancy fusion** (`volumetric/occupancy.py`) is the third add-on; see *3-D detector*.
 
 ## Why the detector has no model prior
@@ -324,23 +321,18 @@ See `demos/demo_inspection.py`.
 
 ## Code style
 
-The style is enforced by `tests/test_style.py`:
 - **Layout** (`ruff format`, 120 columns): a call, signature or literal that does not fit on one line opens its bracket at the end of the line, indents its contents by one level, and closes the bracket on its own line at the opening line's level.
 - **Imports and target version** (`ruff check --select I,UP`): imports are sorted, and the code uses the idioms of the target Python (3.14). For example, annotations are not quoted, since 3.14 evaluates them lazily, and abstract types come from `collections.abc`.
-- **Blank lines** (`tools/block_style.py`): one before and after every block (`if`, `for`, `while`, `try`, `with`, `match`) inside a body, and one between its clauses (`elif`, `else`, `except`, `finally`). Nested functions are not allowed; short lambdas are.
-- **Keyword arguments** (`tools/keyword_arguments.py`): a call to a function or class of this repository with three or more positional arguments keeps only its main parameters positional. Dataclasses have none; shape helpers keep their geometry; others keep their first argument. Every other argument is passed by keyword.
+- **Blank lines:** one before and after every block (`if`, `for`, `while`, `try`, `with`, `match`) inside a body, and one between its clauses (`elif`, `else`, `except`, `finally`). Nested functions are not allowed; short lambdas are.
+- **Keyword arguments:** a call to a function or class of this repository with three or more positional arguments keeps only its main parameters positional. Dataclasses have none; shape helpers keep their geometry; others keep their first argument. Every other argument is passed by keyword.
+
+`tests/test_style.py` checks the layout and the imports:
 
 ```powershell
-python -m ruff format xray_detector tests demos tools
+python -m ruff format xray_detector tests demos
 ```
 ```powershell
-python -m ruff check --select I,UP --fix xray_detector tests demos tools
-```
-```powershell
-python tools/block_style.py xray_detector tests demos tools
-```
-```powershell
-python tools/keyword_arguments.py --fix xray_detector tests demos tools
+python -m ruff check --select I,UP --fix xray_detector tests demos
 ```
 
 ## Package layout
@@ -359,4 +351,3 @@ python tools/keyword_arguments.py --fix xray_detector tests demos tools
 | `realtime` | live lane: controller events, calibration and passage assembly, simulated and replayed feeds, OpenCV stop cameras, the live inspector and lane runner |
 | `volumetric` | 3-D multi-view detector: voxel grid and view projection, consistent augmentation, model, objective, training, evaluation and its plain-language reading, single-passage inference, camera fusion with the roof height read from the scan |
 | `viewer` | local web viewer: stored samples by split (scan modes, boxes, passage information, 3-D vehicle with the objects) and the catalogue's vehicles and bodies in 3-D |
-| `tools` | style checkers (block spacing, keyword arguments) |

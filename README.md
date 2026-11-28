@@ -7,7 +7,7 @@ The project contains everything from physics to the lane:
 - **A portal simulator.** Two dual-energy transmission views and three backscatter views of real vehicles, which come from crash-test finite-element models. The people in them are anatomical, and the weapons and explosives are real 3-D models with real materials.
 - **A dataset generator** whose scenes you control: vehicles, bodies, threat classes, their rates and kinds, lead covers, and look-alike cargo.
 - **A 3-D detector.** It fuses all five views into one vehicle volume and finds and locates every class.
-- **A live lane.** It takes raw detector lines and camera frames, assembles each passage the same way the training data was made, and runs the detector in real time, with optional add-ons: a plate reader, a vehicle identifier and the occupancy fusion with the stop cameras.
+- **A live lane.** It takes raw detector lines and camera frames, assembles each passage the same way the training data was made, and runs the detector in real time, with optional add-ons: a plate reader and a zero-shot vehicle identifier for the inspection record, and the occupancy fusion with the stop cameras.
 
 The detector reads the scan alone: it needs no make, model or reference of the vehicle. The vehicle library is used only to build the training scenes.
 
@@ -92,13 +92,13 @@ python -m xray_detector live --weights runs/tour/best.pt --report runs/tour/test
 | views | `transmission_side` and `transmission_top`, each with low- and high-energy channels; `backscatter_left`, `backscatter_right` and `backscatter_top`, each with one channel. |
 | classes | `OCCUPANT` (seated people; not a target), `HIDDEN_PERSON`, `WEAPON`, `EXPLOSIVE`, `HEAVY_METAL` (lead shielding). |
 | splits | `train`, `validation` and `test` draw different bodies, threat variants and held-out threat models, so the test score is measured on things the model never saw. |
-| add-on | An optional stage of the lane pipeline: the plate reader, the vehicle identifier, or the occupancy fusion with the stop cameras. The detector runs without them. |
+| add-on | An optional stage of the lane pipeline: the plate reader or the zero-shot vehicle identifier (both for the inspection record), or the occupancy fusion with the stop cameras. The detector runs without them. |
 
 ## 3. How it works
 
 Every passage goes through the same chain, offline in evaluation and online in the live lane:
 - **The 3-D detector reads the scan alone.** It needs nothing about the vehicle's make or model, so every vehicle is inspected the same way, whether or not anything recognises it.
-- **The rest are optional add-ons:** the plate reader, the vehicle identifier, and the occupancy fusion of the X-ray's persons with the stop cameras. A lane runs with any of them, or none.
+- **The rest are optional add-ons:** the plate reader and the zero-shot vehicle identifier, whose results go into the inspection record, and the occupancy fusion of the X-ray's persons with the stop cameras. A lane runs with any of them, or none.
 - **The vehicle library** (the converted crash-test models) is used only to build the training scenes: it gives the cabins, seats and hiding places that people and objects are placed in.
 
 The [design document](docs/design.md) shows the classes behind each step.
@@ -111,7 +111,7 @@ flowchart LR
     det --> lead[lead cover]
     subgraph addons [optional add-ons]
         plate[plate camera] --> lpr[plate reader]
-        front[front camera] --> mmr[vehicle identifier]
+        front[front camera] --> mmr[zero-shot vehicle identifier]
         cams[three occupant cameras] --> heads[heads and lines of sight] --> occ[occupancy fusion]
     end
     det --> occ
@@ -130,113 +130,65 @@ flowchart LR
 - **Searching records:** a search by plate tolerates misreads (`records --plate ... --max-edits 1`), because an OCR error is one wrong character, not a different vehicle.
 - **Installing it:** `live --plate-reader fast-alpr` (or `simulated` on simulated passages), or `InspectionPipeline(detector, plate_reader=FastAlprPlateReader())`.
 
-### Vehicle model recognition: an add-on
+### Vehicle model recognition: an add-on for the record
 
-- **What it is for:** the recognised make and model is recorded with the passage, next to the plate. Use it to search the records ("a grey Toyota Corolla") or to check the vehicle against the plate's registration (a cloned or swapped plate shows as a mismatch). The scan analysis does not use it.
-- **Recognition:** the front camera on the stop-line gantry sees the vehicle through its windshield. An identifier names the vehicle and ranks the alternatives. There are three, described in *Three identifiers, one set of labels*:
-  - an open-vocabulary OpenCLIP model that can name any car of its vocabulary (`ZeroShotVehicleIdentifier`);
-  - a ResNet-50 classifier, which names only the models it was trained on (`ImageVehicleIdentifier`);
-  - a simulated sensor model for simulated passages, right 93 % of the time and otherwise confusing models of the same family (`SimulatedVehicleIdentifier`).
-- **Output:** `VehicleIdentification(label, confidence, candidates)`. The inspection database records the label and its confidence as `vehicle` and `vehicle_confidence`.
-- **Installing it:** `live --identifier zero-shot`, or `InspectionPipeline(detector, identifier=make_identifier(IdentifierKind.ZERO_SHOT, rng=...))`.
+- **What it is for:** the recognised make and model is recorded with the passage in the inspection database, next to the plate. Use it to search the records ("a grey Toyota Corolla") or to check the vehicle against the plate's registration (a cloned or swapped plate shows as a mismatch). Nothing else uses it: the scan analysis runs the same with or without it.
+- **The identifier:** `ZeroShotVehicleIdentifier`, an OpenCLIP ViT-L/14 vision-language model (`pip install .[openclip]`; 1.7 GB of weights from Hugging Face on first use, no account). It needs no training: it names any vehicle of its vocabulary.
+- **Its vocabulary** (`zero_shot_names`): `configs/vehicle_names.txt`, about 160 common makes and models (edit it for your region), plus the library vehicles' recognition labels, so that simulated passages can be named exactly. A name a library label already contains ("Toyota Camry" for "2012 Toyota Camry") is left out.
+- **Output:** `VehicleIdentification(label, confidence, candidates)`. The database records the label and its confidence as `vehicle` and `vehicle_confidence`.
+- **Installing it:** `live --identify-vehicles` (with an optional `--vocabulary`), or `InspectionPipeline(detector, identifier=ZeroShotVehicleIdentifier.from_vocabulary())`.
 
 #### Worked example: one passage
 
-`demos/demo_vehicle_identification.py` runs an identifier on one passage and draws what it sees:
+`demos/demo_vehicle_identification.py` runs the identifier on one passage and draws what it sees:
 
 ```powershell
 python demos/demo_vehicle_identification.py --data data/real_full/test --id 7 --out docs/images/vehicle_identification.png
 ```
 
 - **Input:** the front camera's near-infrared frame: 480 × 300 grey pixels in the simulation, any size on a real lane.
-- **What the identifier sees:**
-  - the classifier: the frame resized to 224 × 224 and normalised (`classifier_input`);
-  - the zero-shot identifier: the whole frame padded to a square, so the sides of the vehicle stay in view (`letterboxed_input`).
+- **What the identifier sees:** the whole frame padded to a square at the model's input size, 224 × 224 (`letterboxed_input`); a centre crop would cut off the sides of the vehicle.
 - **How it decides:**
-  - the classifier: the softmax over its classes;
-  - the zero-shot identifier: the similarity of the frame to a text prompt per vehicle name;
-  - the simulated identifier: the truth with a 93 % chance, otherwise a look-alike of the same type.
+  1. It compares the frame with a text prompt per vehicle name (for example "a front view of a 2012 Toyota Camry"), averaged over four phrasings.
+  2. A softmax over the similarities gives every name a score.
+  3. The best name is the `label`; the next best are the ranked alternatives.
 - **The code** (the same call the lane pipeline makes):
 
 ```python
-import numpy as np
-
-from xray_detector.cameras.vehicle_identification import IdentifierKind, make_identifier
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
 from xray_detector.data.storage import SampleStore
 
-capture = SampleStore("data/real_full/test").read_cameras(7)              # the stop cameras' frames only
-identifier = make_identifier(IdentifierKind.SIMULATED, rng=np.random.default_rng(7))  # or ZERO_SHOT, CLASSIFIER
+capture = SampleStore("data/real_full/test").read_cameras(7)       # the stop cameras' frames only
+identifier = ZeroShotVehicleIdentifier.from_vocabulary()            # configs/vehicle_names.txt + library labels
 result = identifier.identify(capture)
-result.label        # what the camera recognised: "2014 Honda Accord"
-result.confidence   # 0.91
+result.label        # what the camera recognised
+result.confidence   # its softmax score
 result.candidates   # the ranked alternatives, best first, as (label, score)
 ```
 
-**Output data**, as the demo prints it for passage 7 (a 2014 Honda Accord):
+**Output data**, as the demo prints it for passage 7 (a 2014 Honda Accord; 176 names in the vocabulary):
 
 ```
 {
-  "label": "2014 Honda Accord",
-  "confidence": 0.909,
+  "label": "Toyota Corolla",
+  "confidence": 0.049,
   "candidates": [
-    ["2014 Honda Accord", 0.909],
-    ["2010 Toyota Yaris", 0.091],
-    ["1996 Dodge Neon", 0.000]
+    ["Toyota Corolla", 0.049],
+    ["Fiat Tipo", 0.047],
+    ["Kia EV6", 0.042]
   ]
 }
 ```
 
+The answer is wrong, and the confidence shows it: under 5 %, against 1 / 176 = 0.6 % for a blind guess, with the alternatives nearly as likely.
+
 ![Vehicle model recognition on one passage](docs/images/vehicle_identification.png)
 
-#### Three identifiers, one set of labels
+**On simulated passages** the identifier is close to chance. The simulator's front frames are untextured grey renders, with no paint, badges, grille or lights, and those are what an image-text model recognises cars by. On the 500 test passages of the 2000-passage dataset:
+- it named the right vehicle on 1.8 % of passages, and named a car outside the library on 93 %;
+- over the library's 16 labels alone, it was right on 9.4 % (chance: 6 %).
 
-Every vehicle model of the library has a **recognition label**: its make, model and year as a camera sees it (`VehicleSource.label`, e.g. "2012 Toyota Camry"). Models with the same exterior share one: the baseline Venza and its two Lotus low-mass variants are all "2009 Toyota Venza", because a camera cannot tell them apart. All three identifiers report with these labels (`cameras.vehicle_labels`), so their results compare one to one:
-
-| Identifier (`--identifier`) | What it can name | What it needs | Use |
-|---|---|---|---|
-| `zero-shot` (`ZeroShotVehicleIdentifier`) | Any vehicle in its vocabulary: `configs/vehicle_names.txt` (about 160 common models, editable) plus the library's labels | OpenCLIP ViT-L/14 weights (`pip install .[openclip]`; 1.7 GB from Hugging Face on first use, no account) | An open world: it names cars the library has no model of |
-| `classifier` (`ImageVehicleIdentifier`) | Only the models it was trained on (closed set) | A ResNet-50 trained on labelled front frames (`train-identifier`) | A fleet it was trained on |
-| `simulated` (`SimulatedVehicleIdentifier`) | The library's models | The simulation's ground truth | Simulated passages: a sensor model, 93 % top-1, with confusions within the vehicle type |
-
-- **How the zero-shot identifier decides:**
-  1. It compares the front frame with text prompts for every name (for example "a front view of a 2012 Toyota Camry"), averaged over four phrasings.
-  2. Its best name becomes the `label`, and the next best are the candidates.
-  3. Its vocabulary (`zero_shot_names`) is the names file plus the library's labels, so that simulated passages can be named exactly. A name a library label already contains ("Toyota Camry" for "2012 Toyota Camry") is left out.
-- **Swapping the model:** `ZeroShotSettings(model=..., pretrained=...)` takes any OpenCLIP model, for example the larger `("ViT-H-14", "laion2b_s32b_b79k")`.
-
-Train the classifier and compare the identifiers on a stored split:
-
-```powershell
-python -m xray_detector train-identifier --train data/xray3d/train --val data/xray3d/validation --out runs/identifier
-```
-```powershell
-python -m xray_detector evaluate-identifier --data data/xray3d/test --classifier-run runs/identifier --report runs/identifier/comparison.json
-```
-
-`evaluate-identifier` measures each identifier on the same front frames:
-- **top-1:** the recognised label is the true vehicle's;
-- **top-3:** the true vehicle's label is among the three ranked labels;
-- **outside the library:** how often it named a car the library has no model of;
-- **speed and memory:** milliseconds per frame, load time, parameters and peak GPU memory.
-
-`--identifier zero-shot-library` runs the zero-shot identifier over the library's labels only, which separates the cost of the open vocabulary from the image domain.
-
-«IDENTIFIER_RESULTS»
-
-From Python:
-
-```python
-import numpy as np
-
-from xray_detector.cameras.vehicle_identification import IdentifierKind, IdentifierOptions, make_identifier
-from xray_detector.data.storage import SampleStore
-
-identifier = make_identifier(IdentifierKind.ZERO_SHOT, rng=np.random.default_rng(0))   # or CLASSIFIER, SIMULATED
-# make_identifier(IdentifierKind.CLASSIFIER, rng=..., options=IdentifierOptions(classifier_run="runs/identifier"))
-result = identifier.identify(SampleStore("data/xray3d/test").read_cameras(7))
-result.label        # what the camera recognised, e.g. "2014 Honda Accord" (or a car outside the library)
-result.candidates   # the ranked alternatives, best first, as (label, score)
-```
+This says nothing about real cameras: check it on real front-camera frames before relying on its records. On the 6 GB laptop GPU it takes 122 ms per frame and about 3 GB of GPU memory next to the detector (428 M parameters, 19 s to load). `ZeroShotSettings(model=..., pretrained=...)` swaps in any other OpenCLIP model, for example the larger `("ViT-H-14", "laion2b_s32b_b79k")`.
 
 ### Camera-based passenger detection: an add-on
 
@@ -409,7 +361,7 @@ config = SimulationConfig(split=AssetSplit.TRAIN, base_seed=1, randomization=ran
 generate_dataset(config, root="data/people/train", n_samples=100, device="cuda")
 ```
 
-The vehicle models are the only place the library's geometry is used: a scene is built inside a model's cabin, seats, cargo area and hiding places. The passage stores the model id as ground truth, for the summaries and the identifier evaluation; nothing at inspection time reads it.
+The vehicle models are the only place the library's geometry is used: a scene is built inside a model's cabin, seats, cargo area and hiding places. The passage stores the model id as ground truth, for the summaries; nothing at inspection time reads it.
 
 **Datasets made with the model prior** (with `--model-prior`, before it was removed) still work unchanged. Their scans, camera frames and labels never depended on the prior; the stored prior arrays (`reference/<view>`, `cavities/<view>`) are skipped when samples are read.
 
@@ -635,8 +587,8 @@ The `realtime` package connects the program to a running lane:
 ```
 lane controller ──events──► PassageAssembler ──passage──► LiveInspector (worker thread) ──► LiveResult
  X-ray lines, speed,         calibration, speed            3-D detector at the report's      decision: SECONDARY /
- light curtains, lateral,    integration, resampling       thresholds; add-ons: plate,       REFER / clear, with the
- stop-camera frames          onto the program's grid       vehicle, occupancy fusion         detections and reasons
+ light curtains, lateral,    integration, resampling       thresholds; add-ons: plate and    REFER / clear, with the
+ stop-camera frames          onto the program's grid       vehicle for the record, occupancy detections and reasons
 ```
 
 The assembler builds each live passage the way the simulator builds a training sample: the same channels, the same column grid along the vehicle and the same vehicle frame. A model trained on simulated data therefore sees live data in the form it learned. Nothing in a live passage says which make or model the vehicle is, and nothing in the analysis needs it. Analysis runs in a worker thread, so acquiring the next vehicle never waits for the network.
@@ -652,7 +604,7 @@ python -m xray_detector live --weights runs/volume/best.pt --report runs/volume/
 Or simulate passages on the fly, optionally with a settings file, and add the add-ons, an inspection database and a capture folder:
 
 ```powershell
-python -m xray_detector live --weights runs/volume/best.pt --report runs/volume/test_report.json --count 5 --plate-reader simulated --identifier zero-shot --person-detector simulated --db records/lane1.sqlite --capture data/live/lane1
+python -m xray_detector live --weights runs/volume/best.pt --report runs/volume/test_report.json --count 5 --plate-reader simulated --identify-vehicles --person-detector simulated --db records/lane1.sqlite --capture data/live/lane1
 ```
 
 This is a replay with every add-on, showing passage 7 of the 2000-passage run's test split:
@@ -667,7 +619,7 @@ The time in brackets runs from the end of the passage to the decision. This was 
 | `--false-alarm-rate` | `0.05` (default) or `0.01`: which of the report's operating points to use. |
 | `--replay DIR [--ids ...]` | Deliver a stored split. Without it, passages are simulated (`--split`, `--count`, `--seed`, `--settings`). |
 | `--plate-reader KIND` | Add-on: read the plate for the record. `fast-alpr` (`pip install .[alpr]`) or `simulated` (simulated and replayed passages only). |
-| `--identifier KIND` | Add-on: recognise the make and model for the record. `zero-shot` (with an optional `--vocabulary`), `classifier` (with `--classifier-run`) or `simulated`. |
+| `--identify-vehicles` | Add-on: name the make and model with the zero-shot identifier, for the record (`--vocabulary FILE` changes its vehicle names). |
 | `--person-detector KIND` | Add-on: the occupancy fusion of the scan's persons with the stop cameras' heads. `keypoint` (real frames) or `simulated`. |
 | `--db` | Record every passage, inputs and result, in a compressed inspection database (`records` queries it). |
 | `--capture DIR` | Keep every live passage as a dataset sample, to review, label and retrain on. |
@@ -678,24 +630,79 @@ Without add-ons, the lane runs the detector alone: the decision comes from the s
 
 ### Integrate it with your lane
 
-```python
-from xray_detector.realtime import Lane, LaneCalibration, LiveInspector, PassageAssembler
+**A complete real-time pipeline.** The threat detector scans every passage. The plate reader and the zero-shot vehicle identifier name the vehicle, and every passage is recorded with its plate, its make and model, the decision and all of its inputs:
 
-inspector = LiveInspector.create(
-    weights="runs/volume/best.pt",
-    report="runs/volume/test_report.json",       # operating thresholds (5 % false alarms by default)
-    database="records/lane1.sqlite",             # record every passage
-    capture="data/live/lane1",                   # keep every passage as a sample
-)                                                # add-ons: plate_reader=, identifier=, person_detector=
+```python
+from xray_detector.cameras.camera import CameraRig
+from xray_detector.cameras.person_detection import KeypointPersonDetector
+from xray_detector.cameras.plate_reading import FastAlprPlateReader
+from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
+from xray_detector.realtime import Lane, LaneCalibration, LiveInspector, PassageAssembler
+from xray_detector.system.database import InspectionDatabase
+from xray_detector.system.pipeline import InspectionPipeline
+from xray_detector.volumetric.inference import VolumeScanDetector
+
+# 1. The threat detector: the trained 3-D detector, at the operating point of its test report (5 % false alarms).
+detector = VolumeScanDetector.from_weights("runs/volume/best.pt", report="runs/volume/test_report.json")
+
+# 2. The inspection record: one SQLite file per lane, written from the inspector's worker thread.
+database = InspectionDatabase("records/lane1.sqlite", worker_thread=True)
+
+# 3. The pipeline: the detector and the add-ons around it.
+pipeline = InspectionPipeline(
+    detector,
+    plate_reader=FastAlprPlateReader(),                       # license plate, recorded (pip install .[alpr])
+    identifier=ZeroShotVehicleIdentifier.from_vocabulary(),   # make and model, recorded (pip install .[openclip])
+    person_detector=KeypointPersonDetector(),                 # optional: occupancy fusion with the stop cameras
+    rig=CameraRig(),                                          # where the stop cameras are
+    database=database,
+)
+
+# 4. The lane: the controller's events become passages, which the pipeline analyses in a worker thread.
+inspector = LiveInspector(pipeline, capture="data/live/lane1")      # capture: keep every passage as a sample
 assembler = PassageAssembler(calibration=LaneCalibration.load("calibration/lane1.npz"))
 
 for result in Lane(MyControllerFeed(), inspector=inspector, assembler=assembler).run():
     print(result.summary())
-    if result.decision != "clear":               # "SECONDARY" (security alarm) or "REFER" (the officer decides)
-        notify_officer(result)                   # result.detections, result.inspection, result.alarm
+    inspection = result.inspection                    # None when the analysis failed (result.error says why)
+
+    if inspection is None:
+        continue
+
+    inspection.plate.text, inspection.plate.confidence     # the license plate, as recorded
+    inspection.vehicle, inspection.identification          # the recognised make and model, with alternatives
+    inspection.detections.flagged                          # threat classes above their thresholds
+    inspection.detections.class_scores                     # every class's score for the whole vehicle
+    for found in inspection.detections.detections:         # the full scan: every object found, as a 3-D box
+        found.label, found.score, found.center_m, found.size_m
+    inspection.occupancy                                   # persons in the scan against the heads seen
+    inspection.passage_id                                  # its row in the inspection database
+
+    if result.decision != "clear":                         # "SECONDARY" (security alarm) or "REFER" (officer)
+        notify_officer(result)
+
+database.close()
 ```
 
-`LiveInspector` also works without `Lane`. Use `inspector.inspect(sample)` to analyse one passage synchronously, or `submit(sample)`, `results()` and `close()` for the worker thread. The `on_result=` callback is called for every result.
+The lane closes the inspector when the feed ends, and finishes the passages still queued. `LiveInspector` also works without `Lane`: `inspector.inspect(sample)` analyses one passage synchronously, and `submit(sample)`, `results()` and `close()` use the worker thread. The `on_result=` callback is called for every result.
+
+**Search the records** afterwards, or from the officer's console while the lane writes:
+
+```python
+from xray_detector.system.alarms import SECURITY_ALARMS
+from xray_detector.system.database import InspectionDatabase
+
+with InspectionDatabase("records/lane1.sqlite") as records:
+    for passage in records.find_by_plate("45-205-71", max_edits=1):   # tolerates one misread character
+        print(passage.recorded_at, passage.plate, passage.vehicle, [r.name for r in passage.alarm])
+        print(passage.summary["detections"]["flagged"], passage.summary["detections"]["objects"])
+
+    stopped = records.passages(alarm=SECURITY_ALARMS)                 # sent to secondary inspection
+    sample = records.load_sample(stopped[0].passage_id)               # the recorded scan and camera frames
+    again = pipeline.inspect(sample, record=False)                    # re-analysed, e.g. with newer weights
+```
+
+«EXAMPLE_OUTPUT»
 
 **Write a feed for your controller.** A feed is any object with an `events()` method that yields these events in time order (`xray_detector.realtime.events`):
 
@@ -731,40 +738,19 @@ class MyControllerFeed:
                 yield PassageEnded(message.time)
 ```
 
-The stop cameras can be read with OpenCV: USB numbers, RTSP URLs or video files.
+The stop cameras can be read with OpenCV: USB numbers, RTSP URLs or video files. The plate and front cameras feed the add-ons; the left, right and front cameras feed the occupancy fusion.
 
 ```python
 from xray_detector.cameras.camera import CameraPosition
 from xray_detector.realtime import OpenCvCameras
 
-cameras = OpenCvCameras({CameraPosition.LEFT: 0, CameraPosition.RIGHT: 1, CameraPosition.FRONT: "rtsp://10.0.0.5/stream"})
+cameras = OpenCvCameras({
+    CameraPosition.PLATE: "rtsp://10.0.0.4/stream",
+    CameraPosition.FRONT: "rtsp://10.0.0.5/stream",
+    CameraPosition.LEFT: 0,
+    CameraPosition.RIGHT: 1,
+})
 event = cameras.capture(time_s=t, stop_front_x_m=-0.3, stop_lateral_m=0.02)   # yield it from your feed
-```
-
-**The add-ons with real camera networks.** On a real lane, build the pipeline with the real networks; leave out any add-on you do not want:
-
-```python
-import numpy as np
-
-from xray_detector.cameras.camera import CameraRig
-from xray_detector.cameras.person_detection import KeypointPersonDetector
-from xray_detector.cameras.plate_reading import FastAlprPlateReader
-from xray_detector.cameras.vehicle_identification import IdentifierKind, make_identifier
-from xray_detector.realtime import LiveInspector
-from xray_detector.system.database import InspectionDatabase
-from xray_detector.system.pipeline import InspectionPipeline
-from xray_detector.volumetric.inference import VolumeScanDetector
-
-detector = VolumeScanDetector.from_weights("runs/volume/best.pt", report="runs/volume/test_report.json")
-pipeline = InspectionPipeline(
-    detector,
-    plate_reader=FastAlprPlateReader(),                                    # add-on: pip install .[alpr]
-    identifier=make_identifier(IdentifierKind.ZERO_SHOT, rng=np.random.default_rng(0)),  # add-on: make and model
-    person_detector=KeypointPersonDetector(),                              # add-on: occupancy fusion
-    rig=CameraRig(),                                                       # the stop cameras' placement
-    database=InspectionDatabase("records/lane1.sqlite", worker_thread=True),
-)
-inspector = LiveInspector(pipeline)
 ```
 
 **Match the program's settings.** The live data must look like the training data:
@@ -799,8 +785,6 @@ inspector = LiveInspector(pipeline)
 | `separability` | How well the dual-energy and backscatter signatures separate explosives and gunpowder from look-alike goods ([table](reports/material_separability.md)). |
 | `records` | Query the inspection database by plate (tolerating misreads), time or alarms; render a recorded passage; purge old records. |
 | `import-models` | Convert the downloaded vehicles, threat models and anatomy (`--vehicles KEY ...` converts only some vehicles). |
-| `train-identifier` | Train the closed-set vehicle classifier on stored front frames. |
-| `evaluate-identifier` | Compare the vehicle identifiers: accuracy, speed, memory. |
 
 The demos in `demos/` cover physics, scenes, scans, datasets, the 3-D training, occupancy fusion, vehicle model recognition (`demo_vehicle_identification.py`), the inspection pipeline with its add-ons and record, and the live lane (`demo_realtime.py`). Without trained weights, the occupancy and inspection demos use the ground-truth oracle (`GroundTruthDetector`), which isolates the rest of the lane.
 
@@ -820,17 +804,11 @@ The demos in `demos/` cover physics, scenes, scans, datasets, the 3-D training, 
   - lead shielding, and why the detector has no model prior;
   - the inspection database, the viewer, the code style and the package layout.
 - **Tests:** `python -m pytest`. They run on the CPU with procedural scenes.
-- **Code style** is enforced by `tests/test_style.py`. Format and check with:
+- **Code style** ([reference](docs/reference.md#code-style)): `tests/test_style.py` checks the layout and the imports. Format and check with:
 
 ```powershell
-python -m ruff format xray_detector tests demos tools
+python -m ruff format xray_detector tests demos
 ```
 ```powershell
-python -m ruff check --select I,UP --fix xray_detector tests demos tools
-```
-```powershell
-python tools/block_style.py xray_detector tests demos tools
-```
-```powershell
-python tools/keyword_arguments.py --fix xray_detector tests demos tools
+python -m ruff check --select I,UP --fix xray_detector tests demos
 ```
