@@ -44,9 +44,6 @@ def decode_image(view: ScanView, data: np.ndarray) -> np.ndarray:
     return (data.astype(np.float32) * scale + offset).astype(np.float32)
 
 
-# --------------------------------------------------------------------------- JSON conversion
-
-
 def to_jsonable(value: Any) -> Any:
     """Recursively convert enums (also as dict keys), tuples, numpy values and non-finite floats (None) for JSON."""
 
@@ -88,12 +85,15 @@ def _object_to_json(obj: ObjectAnnotation) -> dict[str, Any]:
 
 
 def _object_from_json(d: dict[str, Any]) -> ObjectAnnotation:
+    # noinspection bad-argument-type
     boxes = {
         ScanView(v): BoxAnnotation(
-            box=tuple(b["box"]), visibility=b["visibility"], pixel_count=b["pixel_count"], difficult=b["difficult"]
+            box=tuple(b["box"]), visibility=b["visibility"],
+            pixel_count=b["pixel_count"], difficult=b["difficult"]
         )
         for v, b in d["boxes"].items()
     }
+    # noinspection bad-argument-type
     return ObjectAnnotation(
         object_id=d["object_id"],
         label=DetectionClass[d["label"]],
@@ -113,12 +113,19 @@ def _cameras_to_json(capture: CameraCapture) -> dict[str, Any]:
         "vehicle_length_m": capture.vehicle_length_m,
         "true_plate": capture.true_plate,
         "true_model_id": capture.true_model_id,
-        "persons": {p.value: {str(k): asdict(v) for k, v in f.persons.items()} for p, f in capture.frames.items()},
-        "plates": {p.value: asdict(f.plate) if f.plate else None for p, f in capture.frames.items()},
+        "persons": {
+            p.value: {str(k): asdict(v) for k, v in f.persons.items()}
+            for p, f in capture.frames.items()
+        },
+        "plates": {
+            p.value: asdict(f.plate) if f.plate else None
+            for p, f in capture.frames.items()
+        },
     }
 
 
 def _visibility_from_json(d: dict[str, Any]) -> ObjectVisibility:
+    # noinspection bad-argument-type
     return ObjectVisibility(
         box=tuple(d["box"]) if d["box"] else None,
         visible_fraction=d["visible_fraction"],
@@ -152,6 +159,7 @@ def _cameras_from_json(d: dict[str, Any], images: dict[CameraPosition, np.ndarra
 
 def sample_record(sample: ScanSample) -> dict[str, Any]:
     """JSON-able description of a sample: everything except the image arrays."""
+    # noinspection bad-argument-type
     return {
         "metadata": asdict(sample.metadata),
         "views": {
@@ -169,10 +177,18 @@ def sample_record(sample: ScanSample) -> dict[str, Any]:
 
 def sample_arrays(sample: ScanSample) -> dict[str, np.ndarray]:
     """Image arrays of a sample: 'view/<name>' uint16 (C, H, W) and 'camera/<position>' uint8 (H, W)."""
-    arrays = {f"{VIEW_PREFIX}{v.value}": encode_image(v, image.data) for v, image in sample.views.items()}
+    arrays = {
+        f"{VIEW_PREFIX}{v.value}": encode_image(v, image.data)
+        for v, image in sample.views.items()
+    }
 
     if sample.cameras:
-        arrays.update({f"{CAMERA_PREFIX}{p.value}": f.image for p, f in sample.cameras.frames.items()})
+        arrays.update(
+            {
+                f"{CAMERA_PREFIX}{p.value}": f.image
+                for p, f in sample.cameras.frames.items()
+            }
+        )
 
     return arrays
 
@@ -191,7 +207,8 @@ def sample_from_record(record: dict[str, Any], arrays: dict[str, np.ndarray]) ->
         )
 
     camera_images = {
-        CameraPosition(k.removeprefix(CAMERA_PREFIX)): v for k, v in arrays.items() if k.startswith(CAMERA_PREFIX)
+        CameraPosition(k.removeprefix(CAMERA_PREFIX)): v
+        for k, v in arrays.items() if k.startswith(CAMERA_PREFIX)
     }
     metadata = dict(record["metadata"], seed=tuple(record["metadata"]["seed"]))
     cameras = _cameras_from_json(record["cameras"], camera_images) if record["cameras"] else None
@@ -214,10 +231,15 @@ class SampleStore:
         self.root.mkdir(parents=True, exist_ok=True)
         manifest = {
             "format_version": FORMAT_VERSION,
-            "encoding": {m.value: {"offset": o, "scale": s} for m, (o, s) in IMAGE_ENCODING.items()},
+            "encoding": {
+                m.value: {"offset": o, "scale": s}
+                for m, (o, s) in IMAGE_ENCODING.items()
+            },
             **to_jsonable(description),
         }
-        (self.root / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        (self.root / MANIFEST_NAME).write_text(
+            json.dumps(manifest, indent=2), encoding="utf-8"
+        )
 
     def read_manifest(self) -> dict[str, Any] | None:
         path = self.root / MANIFEST_NAME
@@ -230,11 +252,16 @@ class SampleStore:
         self.samples_dir.mkdir(parents=True, exist_ok=True)
         stem = self.samples_dir / f"{sample.metadata.sample_id:06d}"
         np.savez_compressed(stem.with_suffix(".npz"), **sample_arrays(sample))
-        stem.with_suffix(".json").write_text(json.dumps(sample_record(sample)), encoding="utf-8")
+        stem.with_suffix(".json").write_text(
+            json.dumps(sample_record(sample)), encoding="utf-8"
+        )
 
     def read_record(self, sample_id: int) -> dict[str, Any]:
         """A sample's annotations and metadata without its images (fast: for summaries and searches)."""
-        return json.loads((self.samples_dir / f"{sample_id:06d}.json").read_text(encoding="utf-8"))
+        return json.loads(
+            (self.samples_dir / f"{sample_id:06d}.json").
+            read_text(encoding="utf-8")
+        )
 
     def read_cameras(self, sample_id: int) -> CameraCapture | None:
         """A sample's stop-camera capture without its scan (fast: for the vehicle identifiers)."""
@@ -279,7 +306,10 @@ class StoredSamples:
         ids = self.store.sample_ids()
 
         if limit is not None and limit > len(ids):
-            raise ValueError(f"{root} holds {len(ids)} samples, fewer than the {limit} asked for")
+            raise ValueError(
+                f"{root} holds {len(ids)} samples, "
+                f"fewer than the {limit} asked for"
+            )
 
         self.ids = ids[:limit]
 

@@ -9,12 +9,12 @@ Both run the full live path (raw lines, calibration, speed integration, resampli
 on a real lane that delivers the same events.
 """
 
-import importlib
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
+import cv2
 import numpy as np
 
 from xray_detector.cameras.camera import CameraPosition
@@ -171,18 +171,11 @@ def _passages(
 
 
 class OpenCvCameras:
-    """The stop cameras read with OpenCV: USB device numbers, RTSP / HTTP stream URLs or video files
-    (`pip install opencv-python`). `capture` grabs one frame from every camera when the vehicle stands at the stop
-    line and gives the lane event."""
+    """The stop cameras read with OpenCV: USB device numbers, RTSP / HTTP stream URLs or video files. `capture`
+    grabs one frame from every camera when the vehicle stands at the stop line and gives the lane event."""
 
     def __init__(self, sources: Mapping[CameraPosition, int | str]) -> None:
-        try:
-            self._cv2 = importlib.import_module("cv2")
-
-        except ImportError as error:
-            raise ImportError("OpenCvCameras needs OpenCV: pip install opencv-python") from error
-
-        self.captures = {position: self._cv2.VideoCapture(source) for position, source in sources.items()}
+        self.captures = {position: cv2.VideoCapture(source) for position, source in sources.items()}
         closed = [p.value for p, c in self.captures.items() if not c.isOpened()]
 
         if closed:
@@ -198,7 +191,7 @@ class OpenCvCameras:
             if not ok:
                 raise OSError(f"camera {position.value} returned no frame")
 
-            frames[position] = self._cv2.cvtColor(frame, self._cv2.COLOR_BGR2GRAY)
+            frames[position] = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
         return CamerasCaptured(time_s, frames=frames, stop_front_x_m=stop_front_x_m, stop_lateral_m=stop_lateral_m)
 

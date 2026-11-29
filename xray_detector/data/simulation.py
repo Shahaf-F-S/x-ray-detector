@@ -107,6 +107,7 @@ class SampleSimulator:
                     )
 
             bounds = obj.bounds
+            # noinspection bad-argument-type
             annotations.append(
                 ObjectAnnotation(
                     object_id=index,

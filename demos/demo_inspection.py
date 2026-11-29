@@ -11,7 +11,7 @@ The detector is the ground-truth oracle unless trained weights are given, which 
 
     python demos/demo_inspection.py --out outputs
     python demos/demo_inspection.py --weights runs/volume/best.pt --report runs/volume/test_report.json
-    python demos/demo_inspection.py --identify-vehicles             # needs pip install .[openclip]
+    python demos/demo_inspection.py --identify-vehicles             # OpenCLIP's weights download on first use
 """
 
 import argparse

@@ -3,21 +3,20 @@ the lane pipeline whose result goes into the inspection record.
 
 The recognised make and model is stored with the passage in the inspection database, next to the plate, to search
 the records and to check the vehicle against the plate's registration; the scan analysis does not use it.
-`ZeroShotVehicleIdentifier` compares the front frame with a text prompt per vehicle name (OpenCLIP,
-`pip install .[openclip]`), so it names any vehicle of its vocabulary without training: the names of
+`ZeroShotVehicleIdentifier` compares the front frame with a text prompt per vehicle name (OpenCLIP), so it names any vehicle of its vocabulary without training: the names of
 `configs/vehicle_names.txt` and the library vehicles' labels (`zero_shot_names`).
 
     identifier = ZeroShotVehicleIdentifier.from_vocabulary()
     identification = identifier.identify(capture)          # label, confidence and the ranked alternatives
 """
 
-import importlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
 
 import numpy as np
+import open_clip
 import torch
 from numpy.typing import NDArray
 
@@ -119,9 +118,16 @@ class ZeroShotVehicleIdentifier:
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.settings, self.camera = settings, camera
         self.labels = list(dict.fromkeys(names))
-        self.encoder = encoder or OpenClipEncoder(settings.model, pretrained=settings.pretrained, device=self.device)
-        prompts = [template.format(label) for label in self.labels for template in settings.templates]
-        texts = self.encoder.encode_texts(prompts).reshape(len(self.labels), len(settings.templates), -1)
+        self.encoder = encoder or OpenClipEncoder(
+            settings.model, pretrained=settings.pretrained, device=self.device
+        )
+        prompts = [
+            template.format(label) for label in self.labels
+            for template in settings.templates
+        ]
+        texts = self.encoder.encode_texts(prompts).reshape(
+            len(self.labels), len(settings.templates), -1
+        )
         self.text = torch.nn.functional.normalize(texts.mean(dim=1), dim=-1)
 
     @classmethod
@@ -137,13 +143,22 @@ class ZeroShotVehicleIdentifier:
 
     def identify(self, capture: CameraCapture) -> VehicleIdentification:
         e = self.encoder
-        image = letterboxed_input(capture.frames[self.camera].image, size=e.input_size, mean=e.mean, std=e.std)
+        image = letterboxed_input(
+            capture.frames[self.camera].image, size=e.input_size, mean=e.mean, std=e.std
+        )
         features = self.encoder.encode_images(image)[0]
         similarity = self.text.to(features.device) @ features
-        probabilities = torch.softmax(self.settings.logit_scale * similarity, dim=0).cpu().numpy()
+        probabilities = torch.softmax(
+            self.settings.logit_scale * similarity, dim=0
+        ).cpu().numpy()
         ranked = np.argsort(-probabilities)[: self.settings.top_k]
-        candidates = tuple((self.labels[i], float(probabilities[i])) for i in ranked)
-        return VehicleIdentification(label=candidates[0][0], confidence=candidates[0][1], candidates=candidates)
+        candidates = tuple(
+            (self.labels[i], float(probabilities[i])) for i in ranked
+        )
+        return VehicleIdentification(
+            label=candidates[0][0], confidence=candidates[0][1],
+            candidates=candidates
+        )
 
 
 def zero_shot_names(vocabulary: str | Path | None = None, library: bool = True) -> list[str]:
@@ -159,7 +174,12 @@ def zero_shot_names(vocabulary: str | Path | None = None, library: bool = True) 
     return labels + open_vocabulary(labels, names=names)
 
 
-def letterboxed_input(image: NDArray[np.uint8], size: int, mean: Sequence[float], std: Sequence[float]) -> torch.Tensor:
+def letterboxed_input(
+    image: NDArray[np.uint8],
+    size: int,
+    mean: Sequence[float],
+    std: Sequence[float]
+) -> torch.Tensor:
     """What the zero-shot identifier sees: the whole frame padded with black to a square (a centre crop would cut
     off the sides of the vehicle), resized to `size` and normalised, as a (1, 3, size, size) batch."""
     tensor = torch.as_tensor(image, dtype=torch.float32) / GREY_MAX
@@ -168,6 +188,12 @@ def letterboxed_input(image: NDArray[np.uint8], size: int, mean: Sequence[float]
     side = max(height, width)
     square = torch.zeros((3, side, side))
     top, left = (side - height) // 2, (side - width) // 2
-    square[:, top : top + height, left : left + width] = tensor
-    square = torch.nn.functional.interpolate(square[None], size=(size, size), mode="bicubic", align_corners=False)
-    return (square.clamp(0.0, 1.0) - torch.tensor(mean)[None, :, None, None]) / torch.tensor(std)[None, :, None, None]
+    square[:, top: top + height, left: left + width] = tensor
+    square = torch.nn.functional.interpolate(
+        square[None], size=(size, size),
+        mode="bicubic", align_corners=False
+    )
+    return (
+        square.clamp(0.0, 1.0) -
+        torch.tensor(mean)[None, :, None, None]
+    ) / torch.tensor(std)[None, :, None, None]

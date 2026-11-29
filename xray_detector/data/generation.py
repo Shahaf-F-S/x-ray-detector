@@ -98,7 +98,9 @@ def generate_dataset(
     else:
         iterator = iter(
             DataLoader(
-                Subset(source, list(ids)), batch_size=None, num_workers=workers, collate_fn=_identity, prefetch_factor=2
+                Subset(source, list(ids)),
+                batch_size=None, num_workers=workers,
+                collate_fn=_identity, prefetch_factor=2
             )
         )
 

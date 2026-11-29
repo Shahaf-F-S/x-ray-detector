@@ -71,7 +71,7 @@ class PlateReaderKind(Enum):
     SIMULATED = "simulated"
     """The sensor model: simulated or replayed passages only (it reads the simulation's ground truth)."""
     FAST_ALPR = "fast-alpr"
-    """The open-source ALPR (`pip install .[alpr]`)."""
+    """The open-source ALPR (fast-alpr; its models download on first use)."""
 
 
 class PersonDetectorKind(Enum):

@@ -36,7 +36,9 @@ class EncodingSpec:
     """Normalised backscatter intensity mapped to 1.0."""
 
 
-def encode_view(data: NDArray[np.float32], view: ScanView, spec: EncodingSpec = EncodingSpec()) -> torch.Tensor:
+def encode_view(
+    data: NDArray[np.float32], view: ScanView, spec: EncodingSpec = EncodingSpec()
+) -> torch.Tensor:
     """(C, H, W) raw view data -> (TRANSMISSION_CHANNELS or BACKSCATTER_CHANNELS, H, W) float tensor in [0, 1]."""
 
     if view.modality != Modality.TRANSMISSION:
@@ -46,8 +48,11 @@ def encode_view(data: NDArray[np.float32], view: ScanView, spec: EncodingSpec = 
         a_low, a_high = data[LOW_ENERGY], data[HIGH_ENERGY]
         ratio = a_low / np.maximum(a_high, spec.min_attenuation_for_ratio)
         z_proxy = np.where(
-            a_high > spec.min_attenuation_for_ratio, (ratio - spec.ratio_low) / (spec.ratio_high - spec.ratio_low), 0.0
+            a_high > spec.min_attenuation_for_ratio,
+            (ratio - spec.ratio_low) / (spec.ratio_high - spec.ratio_low), 0.0
         )
-        channels = np.stack([a_high / spec.attenuation_max, a_low / spec.attenuation_max, z_proxy])
+        channels = np.stack(
+            [a_high / spec.attenuation_max, a_low / spec.attenuation_max, z_proxy]
+        )
 
     return torch.from_numpy(np.clip(channels, 0.0, 1.0).astype(np.float32))

@@ -156,21 +156,32 @@ def transmission_ratio(
     responses = np.stack(spec.detector.responses(energies))
     lines = max(1.0, spec.output_pitch_m * spec.line_rate_hz / speed_m_s)
     distance = float(np.median(spec.fan.distances_m))
-    photons = spec.spectrum().fluence_per_mas_m2 * spec.line_charge_mas * spec.element_area_m2 * lines / distance**2
+    photons = (
+        spec.spectrum().fluence_per_mas_m2 *
+        spec.line_charge_mas *
+        spec.element_area_m2 *
+        lines / distance ** 2
+    )
     background = steel_m * mu[Material.STEEL]
     flat, _ = _channels(photons, responses=responses, optical_depth=np.zeros_like(background))
     behind, _ = _channels(photons, responses=responses, optical_depth=background)
     mean, variance = _channels(
-        photons, responses=responses, optical_depth=background + _thickness_m(material, mass_g_cm2) * mu[material]
+        photons, responses=responses,
+        optical_depth=background + _thickness_m(material, mass_g_cm2) * mu[material]
     )
     noise = np.sqrt(variance + (spec.effects.electronic_noise * flat) ** 2) / mean
     residual = np.log(behind / mean)
     ratio = residual[LOW_ENERGY] / residual[HIGH_ENERGY]
-    sigma = ratio * np.hypot(noise[LOW_ENERGY] / residual[LOW_ENERGY], noise[HIGH_ENERGY] / residual[HIGH_ENERGY])
+    sigma = ratio * np.hypot(
+        noise[LOW_ENERGY] / residual[LOW_ENERGY],
+        noise[HIGH_ENERGY] / residual[HIGH_ENERGY]
+    )
     return float(ratio), float(sigma)
 
 
-def backscatter_yield(spec: BackscatterViewSpec, material: Material, mass_g_cm2: float, steel_m: float) -> float:
+def backscatter_yield(
+    spec: BackscatterViewSpec, material: Material, mass_g_cm2: float, steel_m: float
+) -> float:
     """Single-scatter yield (arbitrary units) of a slab of `mass_g_cm2` behind `steel_m` of steel: Compton
     scattering at the view's angle, attenuated on the way in and, at the scattered energy, on the way out."""
     energies = spec.energy_grid.key
@@ -182,8 +193,12 @@ def backscatter_yield(spec: BackscatterViewSpec, material: Material, mass_g_cm2:
     total = mu[material] + exit_path * mu_out[material]
     through = np.exp(-steel_m * (mu[Material.STEEL] + exit_path * mu_out[Material.STEEL]))
     slab = 1.0 - np.exp(-total * _thickness_m(material, mass_g_cm2))
-    compton = linear_compton_differential(MATERIAL_SPECS[material], energies_kev=energies, angle_rad=angle)
-    return float(np.sum(spec.spectrum().fluence_per_mas_m2 * compton * through * slab / total))
+    compton = linear_compton_differential(
+        MATERIAL_SPECS[material], energies_kev=energies, angle_rad=angle
+    )
+    return float(
+        np.sum(spec.spectrum().fluence_per_mas_m2 * compton * through * slab / total)
+    )
 
 
 def signatures(
@@ -196,15 +211,23 @@ def signatures(
     """Signatures of the explosives and the look-alikes in one transmission and one backscatter view."""
     views = (portal or PortalSpec()).views
     speed = MotionSpec().nominal_speed_kmh * MPS_PER_KMH
-    water = backscatter_yield(views[backscatter_view], material=Material.WATER, mass_g_cm2=mass_g_cm2, steel_m=steel_m)
+    # noinspection bad-argument-type
+    water = backscatter_yield(
+        views[backscatter_view], material=Material.WATER,
+        mass_g_cm2=mass_g_cm2, steel_m=steel_m
+    )
     rows = []
 
     for material in (*EXPLOSIVES, *LOOKALIKES):
+        # noinspection bad-argument-type
         ratio, sigma = transmission_ratio(
-            views[view], material=material, mass_g_cm2=mass_g_cm2, steel_m=steel_m, speed_m_s=speed
+            views[view], material=material, mass_g_cm2=mass_g_cm2,
+            steel_m=steel_m, speed_m_s=speed
         )
+        # noinspection bad-argument-type
         backscatter = backscatter_yield(
-            views[backscatter_view], material=material, mass_g_cm2=mass_g_cm2, steel_m=steel_m
+            views[backscatter_view], material=material,
+            mass_g_cm2=mass_g_cm2, steel_m=steel_m
         )
         rows.append(
             Signature(

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+from fast_alpr import ALPR
 
 from xray_detector.cameras.camera import CameraCapture, CameraPosition
 from xray_detector.scene.assets.plates import PLATE_LETTERS
@@ -85,13 +86,17 @@ class FastAlprPlateReader:
     ) -> None:
         from fast_alpr import ALPR
 
+        # noinspection bad-argument-type
         self.alpr = ALPR(detector_model=detector_model, ocr_model=ocr_model)
         self.camera = camera
 
     def read(self, capture: CameraCapture) -> PlateReading:
         image = capture.frames[self.camera].image
         bgr = np.repeat(image[:, :, None], 3, axis=2) if image.ndim == 2 else image
-        readings = [r for r in self.alpr.predict(np.ascontiguousarray(bgr)) if r.ocr is not None and r.ocr.text]
+        readings = [
+            r for r in self.alpr.predict(np.ascontiguousarray(bgr))
+            if r.ocr is not None and r.ocr.text
+        ]
 
         if not readings:
             return PlateReading(text=None, confidence=0.0, box=None, camera=self.camera)

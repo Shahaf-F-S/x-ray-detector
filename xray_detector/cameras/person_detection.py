@@ -12,6 +12,7 @@ from typing import Protocol
 
 import numpy as np
 import torch
+from torchvision.models.detection import KeypointRCNN_ResNet50_FPN_Weights, keypointrcnn_resnet50_fpn
 
 from xray_detector.cameras.camera import CameraFrame, CameraPosition
 
@@ -106,8 +107,6 @@ class KeypointPersonDetector:
     """
 
     def __init__(self, score_threshold: float = 0.6, device: torch.device | None = None) -> None:
-        from torchvision.models.detection import KeypointRCNN_ResNet50_FPN_Weights, keypointrcnn_resnet50_fpn
-
         self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         weights = KeypointRCNN_ResNet50_FPN_Weights.COCO_V1
         self.model = keypointrcnn_resnet50_fpn(weights=weights).eval().to(self.device)
@@ -122,9 +121,11 @@ class KeypointPersonDetector:
         boxes, scores = output["boxes"][keep].cpu().numpy(), output["scores"][keep].cpu().numpy()
         keypoints = output["keypoints"][keep][:, HEAD_KEYPOINTS].cpu().numpy()
         keypoint_scores = output["keypoints_scores"][keep][:, HEAD_KEYPOINTS].cpu().numpy()
+        # noinspection bad-argument-type
         return [
             PersonDetection(
-                camera=frame.camera, box=tuple(float(v) for v in box), score=float(score), head=_head(k, ks)
+                camera=frame.camera, box=tuple(float(v) for v in box),
+                score=float(score), head=_head(k, ks)
             )
             for box, score, k, ks in zip(boxes, scores, keypoints, keypoint_scores)
         ]
@@ -132,4 +133,8 @@ class KeypointPersonDetector:
 
 def _head(keypoints: np.ndarray, scores: np.ndarray) -> tuple[float, float] | None:
     located = scores >= MIN_KEYPOINT_SCORE
-    return tuple(float(v) for v in keypoints[located, :2].mean(axis=0)) if located.any() else None
+    # noinspection bad-return
+    return (
+        tuple(float(v) for v in keypoints[located, :2].mean(axis=0))
+        if located.any() else None
+    )

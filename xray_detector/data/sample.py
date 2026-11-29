@@ -106,7 +106,10 @@ class ScanSample:
             boxes.append(annotation.box)
             labels.append(int(obj.label))
 
-        return (np.asarray(boxes, dtype=np.float32).reshape(-1, 4), np.asarray(labels, dtype=np.int64))
+        return (
+            np.asarray(boxes, dtype=np.float32).reshape(-1, 4),
+            np.asarray(labels, dtype=np.int64)
+        )
 
     def count(self, label: DetectionClass) -> int:
         return sum(1 for o in self.objects if o.label == label)

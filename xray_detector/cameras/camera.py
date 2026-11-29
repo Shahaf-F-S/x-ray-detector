@@ -256,7 +256,8 @@ class CameraRig:
         visibility = self._visibility(tracked, owner=owner, covered=covered)
         plate = visibility[plates[0]] if plates else None
         return CameraFrame(
-            camera=camera.spec.position, image=image, persons={p: visibility[p] for p in persons}, plate=plate
+            camera=camera.spec.position, image=image,
+            persons={p: visibility[p] for p in persons}, plate=plate
         )
 
     def _shade(self, first_hit: FirstHitReducer, materials: torch.Tensor, rng: np.random.Generator) -> NDArray:
@@ -266,7 +267,8 @@ class CameraRig:
         radiance = (self.reflectance[material] * falloff).cpu().numpy()
         hit_mask = hit.cpu().numpy()
         exposure = EXPOSURE_TARGET / max(
-            float(np.percentile(radiance[hit_mask], EXPOSURE_PERCENTILE)) if hit_mask.any() else 1.0, 1e-6
+            float(np.percentile(radiance[hit_mask], EXPOSURE_PERCENTILE))
+            if hit_mask.any() else 1.0, 1e-6
         )
         intensity = np.where(hit_mask, radiance * exposure, BACKGROUND_INTENSITY)
         noisy = intensity + rng.normal(0.0, SENSOR_NOISE_SIGMA, len(intensity))
@@ -287,7 +289,8 @@ class CameraRig:
                 box = (float(cols[0]), float(rows[0]), float(cols[-1] + 1), float(rows[-1] + 1))
 
             result[person] = ObjectVisibility(
-                box=box, visible_fraction=count / footprint if footprint else 0.0, visible_pixels=count
+                box=box, visible_fraction=count / footprint if footprint else 0.0,
+                visible_pixels=count
             )
 
         return result

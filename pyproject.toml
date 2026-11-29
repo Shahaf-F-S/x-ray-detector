@@ -20,12 +20,13 @@ dependencies = [
     "anny>=0.6",         # parametric human body model (Apache 2.0, CC0 assets); brings NVIDIA Warp and trimesh
     "warp-lang>=1.9",    # GPU ray queries on triangle meshes
     "trimesh>=4.0",
+    "fast-alpr[onnx]>=0.4",          # plate reader add-on (FastAlprPlateReader); its ONNX weights download on first use
+    "open_clip_torch>=2.24",         # zero-shot vehicle identifier add-on; its weights download from Hugging Face on first use
+    "opencv-python-headless>=4.8",   # stop cameras of a real lane (OpenCvCameras)
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
-alpr = ["fast-alpr[onnx]"]  # existing ALPR model for FastAlprPlateReader; its ONNX weights download on first use
-openclip = ["open_clip_torch>=2.24"]  # zero-shot vehicle identifier; its weights download from Hugging Face on first use
 
 [project.scripts]
 xray-detector = "xray_detector.cli:main"

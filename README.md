@@ -42,10 +42,7 @@ uv pip install --python .venv/Scripts/python.exe -e .[dev] --torch-backend=auto
 
 - `--torch-backend=auto` installs the CUDA build of torch that matches your driver.
 - An NVIDIA GPU is strongly recommended. Every number in this guide was measured on a 6 GB RTX 4050 laptop GPU.
-- Optional extras:
-  - `pip install .[alpr]` adds the open-source plate reader (fast-alpr).
-  - `pip install .[openclip]` adds the zero-shot vehicle identifier (OpenCLIP; it downloads its 1.7 GB of weights from Hugging Face on first use).
-  - `pip install opencv-python` lets the live lane read real cameras.
+- The add-ons' libraries come with the package: the open-source plate reader (fast-alpr), the zero-shot vehicle identifier (OpenCLIP) and OpenCV, which reads real cameras. Their models download on first use; OpenCLIP's are 1.7 GB, from Hugging Face.
 
 **Real models (recommended).** Without them, scenes use procedural vehicles and phantoms; the tests run that way. For realistic data, download the crash-test vehicles, the ICRP anatomy and the CC0 weapons pack (about 2.9 GB, no account needed). [Getting the models](docs/reference.md#real-vehicles-and-anatomical-people) lists the sources. Then convert them once, which takes about 20 minutes:
 
@@ -133,7 +130,7 @@ flowchart LR
 ### Vehicle model recognition: an add-on for the record
 
 - **What it is for:** the recognised make and model is recorded with the passage in the inspection database, next to the plate. Use it to search the records ("a grey Toyota Corolla") or to check the vehicle against the plate's registration (a cloned or swapped plate shows as a mismatch). Nothing else uses it: the scan analysis runs the same with or without it.
-- **The identifier:** `ZeroShotVehicleIdentifier`, an OpenCLIP ViT-L/14 vision-language model (`pip install .[openclip]`; 1.7 GB of weights from Hugging Face on first use, no account). It needs no training: it names any vehicle of its vocabulary.
+- **The identifier:** `ZeroShotVehicleIdentifier`, an OpenCLIP ViT-L/14 vision-language model (1.7 GB of weights from Hugging Face on first use, no account). It needs no training: it names any vehicle of its vocabulary.
 - **Its vocabulary** (`zero_shot_names`): `configs/vehicle_names.txt`, about 160 common makes and models (edit it for your region), plus the library vehicles' recognition labels, so that simulated passages can be named exactly. A name a library label already contains ("Toyota Camry" for "2012 Toyota Camry") is left out.
 - **Output:** `VehicleIdentification(label, confidence, candidates)`. The database records the label and its confidence as `vehicle` and `vehicle_confidence`.
 - **Installing it:** `live --identify-vehicles` (with an optional `--vocabulary`), or `InspectionPipeline(detector, identifier=ZeroShotVehicleIdentifier.from_vocabulary())`.
@@ -623,7 +620,7 @@ The first passage includes the detector's warm-up. A replay delivers passages fa
 | `--weights`, `--report` | The 3-D detector, and its test report, which sets the per-class thresholds. |
 | `--false-alarm-rate` | `0.05` (default) or `0.01`: which of the report's operating points to use. |
 | `--replay DIR [--ids ...]` | Deliver a stored split. Without it, passages are simulated (`--split`, `--count`, `--seed`, `--settings`). |
-| `--plate-reader KIND` | Add-on: read the plate for the record. `fast-alpr` (`pip install .[alpr]`) or `simulated` (simulated and replayed passages only). |
+| `--plate-reader KIND` | Add-on: read the plate for the record. `fast-alpr` (its models download on first use) or `simulated` (simulated and replayed passages only). |
 | `--identify-vehicles` | Add-on: name the make and model with the zero-shot identifier, for the record (`--vocabulary FILE` changes its vehicle names). |
 | `--person-detector KIND` | Add-on: the occupancy fusion of the scan's persons with the stop cameras' heads. `keypoint` (real frames) or `simulated`. |
 | `--db` | Record every passage, inputs and result, in a compressed inspection database (`records` queries it). |
@@ -656,8 +653,8 @@ database = InspectionDatabase("records/lane1.sqlite", worker_thread=True)
 # 3. The pipeline: the detector and the add-ons around it.
 pipeline = InspectionPipeline(
     detector,
-    plate_reader=FastAlprPlateReader(),                       # license plate, recorded (pip install .[alpr])
-    identifier=ZeroShotVehicleIdentifier.from_vocabulary(),   # make and model, recorded (pip install .[openclip])
+    plate_reader=FastAlprPlateReader(),                       # license plate, recorded
+    identifier=ZeroShotVehicleIdentifier.from_vocabulary(),   # make and model, recorded
     person_detector=KeypointPersonDetector(),                 # optional: occupancy fusion with the stop cameras
     rig=CameraRig(),                                          # where the stop cameras are
     database=database,

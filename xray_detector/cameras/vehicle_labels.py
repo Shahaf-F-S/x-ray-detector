@@ -41,6 +41,7 @@ def read_vocabulary(path: str | Path = VOCABULARY_FILE) -> list[str]:
     return [line.split(COMMENT, 1)[0].strip() for line in lines if line.split(COMMENT, 1)[0].strip()]
 
 
+# noinspection shadowing-names
 def open_vocabulary(library_labels: Sequence[str], names: Sequence[str]) -> list[str]:
     """`names` without those the library already covers: a generic name ("Toyota Camry") contained in a library
     label ("2012 Toyota Camry") would compete with it for the same vehicle."""

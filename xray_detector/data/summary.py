@@ -29,10 +29,12 @@ def describe_record(record: dict[str, Any]) -> str:
     """One passage from its stored JSON record (`SampleStore.read_record`)."""
     md = record["metadata"]
     objects = record["objects"]
+    # noinspection unresolved-references
     flags = {c: any(o["label"] == c.name for o in objects) for c in sorted(THREAT_CLASSES)}
     views = ", ".join(f"{name} {tuple(v['shape'])}" for name, v in record["views"].items())
     cameras = ", ".join(record["cameras"]["persons"]) if record["cameras"] else "none"
     seed = "-".join(str(s) for s in md["seed"]) or "-"
+    # noinspection string-format
     vehicle = (
         f"  vehicle   {md['vehicle_length_m']:.2f} m long (live passage: model and options are not in the scan)"
         if md["split"] == LIVE_SPLIT
@@ -40,6 +42,7 @@ def describe_record(record: dict[str, Any]) -> str:
         f"{md['vehicle_length_m']:.2f} m; fuel {md['fuel_level'] * PERCENT:.0f} %, "
         f"false floor {_yes(md['false_floor'])}, spare wheel {_yes(md['spare_wheel'])}"
     )
+    # noinspection unresolved-references
     lines = [
         f"Passage {md['sample_id']} ({md['split']} split, seed {seed})",
         vehicle,

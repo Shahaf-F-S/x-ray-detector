@@ -9,7 +9,7 @@
    the label and its confidence with the passage in the inspection database, next to the plate; the scan analysis
    does not use them.
 
-Needs OpenCLIP (`pip install .[openclip]`; 1.7 GB of weights download from Hugging Face on first use).
+OpenCLIP's 1.7 GB of weights download from Hugging Face on first use.
 
     python demos/demo_vehicle_identification.py --data data/xray3d/test --id 7 --out renders/vehicle_identification.png
 """

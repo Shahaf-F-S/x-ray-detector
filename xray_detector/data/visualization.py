@@ -59,6 +59,7 @@ def dual_energy_rgb(image: NDArray) -> NDArray:
     ratio = np.where(coloured, a_low / np.maximum(a_high, MIN_ATTENUATION_FOR_COLOR), RATIO_ORGANIC)
     t = np.clip((ratio - RATIO_ORGANIC) / (RATIO_METAL - RATIO_ORGANIC), 0.0, 1.0)
     hue = (HUE_ORGANIC_DEG + t * (HUE_METAL_DEG - HUE_ORGANIC_DEG)) / 360.0
+    # noinspection unsupported-operator
     saturation = 0.85 * np.clip(a_high / 0.5, 0.0, 1.0)
     value = np.clip(np.exp(-np.clip(a_high, 0.0, None) / DISPLAY_ATTENUATION), 0.03, 1.0)
     return hsv_to_rgb(np.stack([hue, saturation, value], axis=-1))
@@ -103,11 +104,13 @@ def plot_sample(
     views = views or list(sample.views)
     heights = [VIEW_HEIGHT_M[v] for v in views]
     fig, axes = plt.subplots(
-        len(views), 1, figsize=(12, 1.6 * sum(heights)), gridspec_kw={"height_ratios": heights}, squeeze=False
+        len(views), 1, figsize=(12, 1.6 * sum(heights)),
+        gridspec_kw={"height_ratios": heights}, squeeze=False
     )
     m = sample.metadata
     fig.suptitle(
-        f"sample {m.sample_id} | {m.vehicle_type} {m.powertrain} | {m.speed_kmh:.1f} km/h | "
+        f"sample {m.sample_id} | {m.vehicle_type} "
+        f"{m.powertrain} | {m.speed_kmh:.1f} km/h | "
         f"hidden={int(sample.hidden_flag)}",
         fontsize=9,
     )
