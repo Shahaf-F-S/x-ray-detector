@@ -25,6 +25,12 @@ vehicle crosses them one after the other.
 Lane frame: x along travel, y to the driver's left, z up from the road; the origin is on the lane centre line, in
 the first beam plane.
 
+[portal_lane.html](portal_lane.html) is a 3-D model of this layout: the tubes, detectors and stop cameras at these
+coordinates, with converted vehicles driving through at true scale. Open it in a browser (three.js loads from the
+internet); it saves the current view as a PNG or the scene as a `.glb` model. Supports, booth, curbs and panel
+layout are drawn schematically, and the stop line's distance from the portal is adjustable, since the project
+does not fix it.
+
 ## 2. Transmission views (fan beam, dual energy)
 
 | | `transmission_top` | `transmission_side` |
