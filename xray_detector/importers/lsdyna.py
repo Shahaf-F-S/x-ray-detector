@@ -9,6 +9,7 @@ files are followed, and `*INCLUDE_TRANSFORM` files are placed with their id offs
 Units are those of the deck (the vehicle models use mm, t, s: a density of 7.85e-9 t/mm^3 is 7.85 g/cm^3).
 """
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -36,6 +37,8 @@ INCLUDE_TRANSFORM_CARDS: Final = 5
 """File name, two offset cards, the unit factors and the transformation id."""
 INERTIA_MASS_FIELD: Final = 3
 """Total mass TM: fourth field of the *PART_INERTIA card after the part card (XC, YC, ZC, TM, ...)."""
+EXPONENT_WITHOUT_E: Final = re.compile(r"(?<=[\d.])([+-]\d+)$")
+"""The signed exponent of a fixed-format real written without its E, as old decks do (7.89000-9 is 7.89e-9)."""
 
 
 class Block(Enum):
@@ -449,9 +452,18 @@ def _split(line: str, width: int, count: int) -> list[str]:
 
 
 def _float(text: str) -> float:
-    """A real field; blank, or digits-free like a lone decimal point (read as zero by fixed-format readers)."""
+    """A real field; blank, or digits-free like a lone decimal point (read as zero by fixed-format readers). The
+    exponent's E may be left out (7.89000-9)."""
     text = text.strip()
-    return float(text) if any(c.isdigit() for c in text) else 0.0
+
+    if not any(c.isdigit() for c in text):
+        return 0.0
+
+    try:
+        return float(text)
+
+    except ValueError:
+        return float(EXPONENT_WITHOUT_E.sub(r"e\1", text))
 
 
 def _ints(line: str, width: int, count: int) -> list[int]:

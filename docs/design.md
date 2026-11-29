@@ -56,7 +56,7 @@ flowchart LR
 | `scene` | What a vehicle contains | `SceneRandomizer`, `RandomizationConfig`, `load_scene_settings`, `AssetLibrary`, `Scene`, `SceneObject`, `NORMALLY_EMPTY` |
 | `scanner` | The portal's physics | `PortalSpec`, `Portal.scan`, `output_grid`, `TransmissionSimulator`, `BackscatterSimulator`, `VehicleMotion` |
 | `cameras` | Stop cameras and the add-ons' networks | `CameraRig`, `CameraCapture`, `PlateReader`, `ZeroShotVehicleIdentifier`, `zero_shot_names`, `vehicle_label`, `PersonDetector`, `HeadRays` |
-| `data` | Passages: simulation, storage, plots, summaries | `ScanSample`, `SampleSimulator`, `generate_dataset`, `SampleStore`, `StoredSamples`, `plot_sample`, `describe_dataset` |
+| `data` | Passages: simulation, storage, plots, summaries | `ScanSample`, `SampleSimulator`, `generate_dataset`, `generate_splits`, `reuse_samples`, `SampleStore`, `StoredSamples`, `plot_sample`, `describe_dataset` |
 | `detection` | The detector's view encoding; material separability | `encode_view`, `EncodingSpec`, `signatures`, `compare` |
 | `volumetric` | The 3-D detector and the occupancy fusion | `VolumeDataset`, `VolumeDetector`, `VolumeTrainer`, `decode`, `evaluate`, `VolumeScanDetector`, `project_detections`, `input_volume`, `OccupancyFusion`, `roof_height_m` |
 | `system` | The lane decision and its record | `InspectionPipeline`, `InspectionResult`, `AlarmReason`, `InspectionDatabase` |

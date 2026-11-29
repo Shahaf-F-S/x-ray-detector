@@ -460,6 +460,36 @@ REAL_VEHICLE_SOURCES: Final = (
             FittedKit(Kit.COCKPIT, x_mm=2600.0),
         ),
     ),
+    VehicleSource(
+        key="chevrolet_c1500_1994",
+        vehicle_type="pickup",
+        deck="ncac-c1500/C1500D-V4f.key",
+        title="1994 Chevrolet C-1500 Regular Cab",
+        curb_mass_kg=1814.0,
+        provenance=(
+            "NCAC, George Washington University (FHWA, NHTSA); detailed model v4f of a regular-cab long-box C-1500, "
+            "from the NCAC archive (Internet Archive copy); production curb weight"
+        ),
+    ),
+    VehicleSource(
+        key="geo_metro_hatchback",
+        vehicle_type="hatchback",
+        deck="ncac-metro/MetroD-V01.key",
+        title="Geo Metro hatchback (1995-2001 generation)",
+        label="Geo Metro",
+        curb_mass_kg=850.0,
+        provenance=(
+            "NCAC, George Washington University (FHWA); detailed model v1 (2000), from the NCAC archive (Internet "
+            "Archive copy); curb weight of the 1995-2001 three-door hatchback"
+        ),
+        # A structural model: front seats on the floor's seat mounts, the bench ahead of the rear-seat support.
+        fitted=(
+            FittedKit(Kit.FRONT_LEFT_SEAT, x_mm=-1940.0, y_mm=334.0),
+            FittedKit(Kit.FRONT_RIGHT_SEAT, x_mm=-1940.0, y_mm=-378.0),
+            FittedKit(Kit.BENCH, x_mm=-2850.0, y_mm=-10.0),
+            FittedKit(Kit.COCKPIT, x_mm=-1940.0),
+        ),
+    ),
 )
 
 
@@ -1180,6 +1210,9 @@ class _Body:
     half_width: float
     belt_height: float
     axle_x: tuple[float, float]
+    ground_clearance: float = 0.0
+    """Underside of the body between the axles: the space under a seat ends there (a structural model's floor may
+    leave the space under it open to the road)."""
 
 
 def _free_volumes(occupancy: Occupancy, seats: list[SeatGeometry], body: _Body) -> tuple[NDArray[np.int32], int, int]:
@@ -1380,9 +1413,12 @@ def _geometry(
         if p.composition.composition == Composition.GLASS and abs(p.vertices[:, 1].mean()) > 0.3 * width
     ]
     belt = float(np.min(side_glass)) if side_glass else float(0.68 * upper[2])
-    body = _Body(length=float(upper[0]), half_width=0.5 * width, belt_height=belt, axle_x=axle_x)
-    front = vertices[vertices[:, 0] > upper[0] - 0.15]
     middle = (vertices[:, 0] > axle_x[0] + 0.4) & (vertices[:, 0] < axle_x[1] - 0.4) & (np.abs(vertices[:, 1]) < 0.5)
+    clearance = float(np.percentile(vertices[middle, 2], 0.5)) if middle.any() else 0.15
+    body = _Body(
+        length=float(upper[0]), half_width=0.5 * width, belt_height=belt, axle_x=axle_x, ground_clearance=clearance
+    )
+    front = vertices[vertices[:, 0] > upper[0] - 0.15]
     steel = [p for p in parts if p.kind == SurfaceKind.SHELL and p.composition.material == Material.STEEL]
     masses: dict[str, float] = {}
 
@@ -1404,7 +1440,7 @@ def _geometry(
         height=float(upper[2]),
         wheelbase=float(axle_x[1] - axle_x[0]),
         rear_axle_x=float(axle_x[0]),
-        ground_clearance=float(np.percentile(vertices[middle, 2], 0.5)) if middle.any() else 0.15,
+        ground_clearance=clearance,
         wheel_radius=float(0.5 * np.ptp(tyre_points[:, 2])) if tyres else 0.32,
         tire_width=float(np.median([np.ptp(p.vertices[:, 1]) for p in tyres])) if tyres else 0.21,
         belt_height=belt,
@@ -1524,12 +1560,14 @@ def _zones(
         front = seat.cushion_x[1]
         below_cushion = seat.cushion_top_z - 0.08
 
+        below_seat = axes.box(x=tuple(seat.cushion_x), y=y_range, z=(body.ground_clearance, below_cushion))
+
         if seat.row == FRONT_ROW:
-            under = inside_cabin & axes.box(x=tuple(seat.cushion_x), y=y_range, z=(-np.inf, below_cushion))
+            under = inside_cabin & below_seat
             _append(zones, occupancy, mask=under, name=f"under_{seat.position}", kind=ZoneKind.UNDER_FRONT_SEAT)
 
         else:
-            under = free & (labels > 0) & axes.box(x=tuple(seat.cushion_x), y=y_range, z=(-np.inf, below_cushion))
+            under = free & (labels > 0) & below_seat
             _append(zones, occupancy, mask=under, name=f"under_{seat.position}", kind=ZoneKind.UNDER_REAR_SEAT)
 
         reach = (front, front + FOOTWELL_REACH_M)

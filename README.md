@@ -66,7 +66,7 @@ python -m xray_detector spec
 This makes a tiny dataset, trains briefly, evaluates, and replays the test passages through the live lane. A model this small detects little; the run is a tour of the workflow. Generation takes about 16 s per passage, so it needs about 20 minutes.
 
 ```powershell
-foreach ($split in "train", "validation", "test") { python -m xray_detector generate --out data/tour/$split --split $split --count 20 --seed 1 --device cuda }
+python -m xray_detector generate-splits --out data/tour --train 20 --validation 20 --test 20 --seed 1 --device cuda
 ```
 ```powershell
 python -m xray_detector info --data data/tour/train
@@ -88,7 +88,7 @@ python -m xray_detector live --weights runs/tour/best.pt --report runs/tour/test
 | passage | One vehicle driving through the portal. A stored passage is a *sample*: five X-ray views, four camera frames, labels and metadata. |
 | views | `transmission_side` and `transmission_top`, each with low- and high-energy channels; `backscatter_left`, `backscatter_right` and `backscatter_top`, each with one channel. |
 | classes | `OCCUPANT` (seated people; not a target), `HIDDEN_PERSON`, `WEAPON`, `EXPLOSIVE`, `HEAVY_METAL` (lead shielding). |
-| splits | `train`, `validation` and `test` draw different bodies, threat variants and held-out threat models, so the test score is measured on things the model never saw. |
+| splits | `train`, `validation` and `test` draw different vehicles, bodies, threat variants and held-out threat models, so the test score is measured on things the model never saw. |
 | add-on | An optional stage of the lane pipeline: the plate reader or the zero-shot vehicle identifier (both for the inspection record), or the occupancy fusion with the stop cameras. The detector runs without them. |
 
 ## 3. How it works
@@ -261,6 +261,16 @@ python -m xray_detector generate --out data/xray3d/train --split train --count 2
 | `--views`, `--no-cameras` | Record fewer views, or no camera frames. |
 | `--device` | `cuda` or `cpu`. |
 
+### All three splits in one command
+
+```powershell
+python -m xray_detector generate-splits --out data/xray3d --seed 1 --device cuda
+```
+
+This writes `train/` (2000 passages), `validation/` and `test/` (500 each) under `--out`; `--train`, `--validation` and `--test` set other sizes, and the settings and view options are those of `generate`. Validation and test scenes use vehicles that training never sees ([the vehicle splits](docs/reference.md#real-vehicles-and-anatomical-people)). The command runs in chunks of 200 passages (`--chunk`), each in a fresh process, and skips chunks already on disk, so running it again resumes an interrupted run. At the end it lists each split's vehicle models, and stops with an error if validation or test shares one with training.
+
+To keep an earlier dataset's passages, `--reuse data/xray3d_old` copies those whose vehicle already belongs to their split (numbered from 100000 plus their old id, apart from the simulated ones) and simulates only the rest; the manifest's `reused` entry names the source. The reused passages keep the scene settings they were made with.
+
 ### Choose what goes into the scenes
 
 Scenes are drawn at random from a configuration that you can write down in a settings file.
@@ -277,10 +287,10 @@ python -m xray_detector settings --out my_scenes.toml
 python -m xray_detector catalog
 ```
 ```
-Real vehicles (18 converted; every split uses all of them):
-  dodge_caravan_1997          real_van/dodge_caravan_1997           van       8 seats  5.05 m  1997 Dodge Grand Caravan
-  ford_explorer_2003          real_suv/ford_explorer_2003           suv       5 seats  4.82 m  2003 Ford Explorer
-  toyota_camry_2012           real_sedan/toyota_camry_2012          sedan     5 seats  4.81 m  2012 Toyota Camry
+Real vehicles (20 converted; each split draws its own models):
+  dodge_caravan_1997          real_van/dodge_caravan_1997           van        train       8 seats  5.05 m  1997 Dodge Grand Caravan
+  dodge_neon_1996             real_sedan/dodge_neon_1996            sedan      validation  5 seats  4.36 m  1996 Dodge Neon
+  ford_econoline_1999         real_van/ford_econoline_1999          van        test        5 seats  5.52 m  1999 Ford Econoline
   ...
 Bodies (400 anatomical (Anny + ICRP); a settings file's `bodies` takes these numbers):
   train       296  0-2, 4-5, 8-11, 13-15, 17-21, 24-25, 28-31, ...
@@ -329,6 +339,7 @@ The main settings:
 |---|---|
 | `vehicle_models` | Which vehicles, drawn uniformly: converted keys or ids (`toyota_camry_2012`, `real_sedan/toyota_camry_2012`) or procedural ids (`vehicle_suv/007`). |
 | `vehicle_types` | Weights of sedan, hatchback, SUV, pickup and van, used when `vehicle_models` is empty. |
+| `vehicle_split` | `held_out` (default): validation and test use converted vehicles of their own, never seen in training. `shared`: every split uses every model. |
 | `bodies` | Which people, by catalogue number. Take them from the split you generate (`catalog`), or the test split stops being unseen. A short list repeats bodies, even within one passage. |
 | `passenger_count`, `child_passenger` | How many passengers, and how often a rear passenger is a child. |
 | `threats.hidden_person`, `.weapon`, `.explosive` | The share of passages carrying at least one of that class (independent draws). `additional_item` and `max_items_per_class` add more items of the same class. Not every hidden person finds room: the default 0.30 gave 31 % of passages with one. |
@@ -363,7 +374,7 @@ The vehicle models are the only place the library's geometry is used: a scene is
 ### How long it takes
 
 - **Speed:** about 14 s per passage on a 6 GB laptop GPU, with all five views and the cameras (12 passages took 166 s, start-up included). A 2000/500/500 dataset needs about 12 hours.
-- **Long runs slow down.** One process keeps every threat model it has drawn on the GPU. After about 250 passages it can outgrow a 6 GB card and slow to about 45 s per passage. Generate in chunks of 200 instead; the passages are identical either way:
+- **Long runs slow down.** One process keeps every threat model it has drawn on the GPU. After about 250 passages it can outgrow a 6 GB card and slow to about 45 s per passage. `generate-splits` works in chunks of 200 for this reason; with `generate`, run the chunks yourself (the passages are identical either way):
 
 ```powershell
 foreach ($start in 0, 200, 400, 600, 800) { python -m xray_detector generate --out data/mine/train --split train --start $start --count 200 --seed 1 --device cuda }

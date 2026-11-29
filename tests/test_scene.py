@@ -6,6 +6,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES
 from xray_detector.physics.materials import Material
 from xray_detector.scene.assets.catalog import HUMAN_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import (
@@ -24,6 +25,7 @@ from xray_detector.scene.assets.humans import (
     seated_height,
 )
 from xray_detector.scene.assets.library import BUILDERS, AssetLibrary
+from xray_detector.scene.assets.real_vehicles import HELD_OUT_VEHICLES, vehicle_split_of
 from xray_detector.scene.assets.vehicles import VehicleOptions, VehicleType, build_vehicle, sample_vehicle_model
 from xray_detector.scene.labels import DetectionClass, ObjectKind, ZoneKind
 from xray_detector.scene.objects import SceneObject
@@ -79,6 +81,24 @@ def test_catalog_splits_are_disjoint_and_deterministic():
     splits = {s: set(catalog.variants("handgun", s)) for s in AssetSplit}
     assert not (splits[AssetSplit.TRAIN] & splits[AssetSplit.TEST])
     assert sample_vehicle_model(VehicleType.SUV, 7) == sample_vehicle_model(VehicleType.SUV, 7)
+
+
+def test_held_out_vehicles_are_known_models_and_look_alikes_share_a_split():
+    held_out = [key for keys in HELD_OUT_VEHICLES.values() for key in keys]
+    sources = {source.key: source for source in REAL_VEHICLE_SOURCES}
+    assert set(held_out) <= set(sources) and len(held_out) == len(set(held_out))
+    assert vehicle_split_of("toyota_camry_2012") == AssetSplit.TRAIN
+    assert vehicle_split_of("honda_accord_2014") == AssetSplit.TEST
+    splits_of_label = {}
+
+    for key, source in sources.items():
+        splits_of_label.setdefault(source.recognition_label, set()).add(vehicle_split_of(key))
+
+    assert all(len(splits) == 1 for splits in splits_of_label.values())  # A camera cannot tell these apart.
+
+    for split, keys in HELD_OUT_VEHICLES.items():
+        types = {sources[key].vehicle_type for key in keys}
+        assert {"sedan", "suv", "pickup"} <= types, split
 
 
 @pytest.mark.parametrize("pose", list(HumanPose))

@@ -11,7 +11,7 @@ from xray_detector.scene.assets.anatomy import AnatomicalBody, anatomical_body
 from xray_detector.scene.assets.catalog import ANATOMY_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import HUMAN_FAMILY, BodyShape, sample_body_shape
 from xray_detector.scene.assets.real_threats import threat_keys, threat_template
-from xray_detector.scene.assets.real_vehicles import real_model, real_models_by_type
+from xray_detector.scene.assets.real_vehicles import VehicleSplit, real_model, real_models_by_type
 from xray_detector.scene.assets.vehicles import VehicleModel, VehicleType, sample_vehicle_model
 from xray_detector.scene.labels import ObjectKind
 from xray_detector.scene.objects import AssetTemplate
@@ -72,6 +72,8 @@ class AssetLibrary:
     catalog: AssetCatalog = field(default_factory=AssetCatalog)
     bodies: tuple[int, ...] = ()
     """Body variants people are drawn from (empty: the split's own bodies)."""
+    vehicle_split: VehicleSplit = VehicleSplit.HELD_OUT
+    """Whether converted vehicles are drawn from the split's own models or from every model."""
 
     def _body_variant(self, family: str, rng: np.random.Generator) -> int:
         """A body variant: one of `bodies` when given, otherwise one of the split's."""
@@ -86,11 +88,16 @@ class AssetLibrary:
         return sample_vehicle_model(vehicle_type, variant)
 
     def real_vehicle_model(self, vehicle_types: Mapping[VehicleType, float], rng: np.random.Generator) -> VehicleModel:
-        """A converted real vehicle: the type by the configured weights (over the types that have real models),
-        then one of its models. Every split uses every real model (there are few; held-out scenes, bodies and
-        threats test generalisation)."""
-        available = real_models_by_type()
+        """A converted real vehicle: the type by the configured weights (over the types that have models in
+        this split), then one of its models. With held-out vehicles, validation and test scenes use models no
+        training scene uses."""
+        available = real_models_by_type(self.split if self.vehicle_split == VehicleSplit.HELD_OUT else None)
         types = [t for t in vehicle_types if t in available]
+
+        if not types:
+            wanted = ", ".join(sorted(t.value for t in vehicle_types))
+            raise RuntimeError(f"no converted vehicle of the {self.split.value} split is a {wanted}")
+
         weights = np.array([vehicle_types[t] for t in types], dtype=float)
         chosen = types[rng.choice(len(types), p=weights / weights.sum())]
         return real_model(available[chosen][int(rng.integers(len(available[chosen])))])

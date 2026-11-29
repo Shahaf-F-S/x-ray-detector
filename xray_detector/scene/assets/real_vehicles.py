@@ -5,14 +5,17 @@ scene: each front seat slides on its track and its back turns about the recliner
 the fuel fills the tank to the scene's level, and an optional false floor is laid into the cargo space. The
 seats, free volumes (zones), structure grid and cabin ceiling come from the conversion.
 
-Model ids are `real_<type>/<key>`, e.g. `real_sedan/toyota_camry_2012`.
+Model ids are `real_<type>/<key>`, e.g. `real_sedan/toyota_camry_2012`. Validation and test scenes use models of
+their own (HELD_OUT_VEHICLES), so the detector is scored on vehicles it has never seen.
 """
 
 import json
 import os
 from dataclasses import dataclass
+from enum import Enum
 from functools import cache, lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 import numpy as np
@@ -21,6 +24,7 @@ from numpy.typing import NDArray
 from xray_detector.geometry import AABB, Pose, box
 from xray_detector.geometry.mesh import MeshSolid, SurfaceKind, TriangleMesh, voxel_surface
 from xray_detector.physics.materials import Material
+from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.assets.vehicles import (
     Powertrain,
     Seat,
@@ -45,6 +49,27 @@ FALSE_FLOOR_HEIGHT_M: Final = 0.22
 FALSE_FLOOR_THICKNESS_M: Final = 0.012
 FALSE_FLOOR_HALF_WIDTH_M: Final = 0.45
 """A false floor spans the cargo floor between the wheel arches."""
+
+
+class VehicleSplit(Enum):
+    """Whether the dataset splits share the converted vehicle models."""
+
+    HELD_OUT = "held_out"
+    """Validation and test scenes use models of their own (HELD_OUT_VEHICLES) that no training scene uses."""
+    SHARED = "shared"
+    """Every split uses every model."""
+
+
+HELD_OUT_VEHICLES: Final = MappingProxyType(
+    {
+        AssetSplit.VALIDATION: ("dodge_neon_1996", "ford_f250_2006", "toyota_rav4_1997"),
+        AssetSplit.TEST: ("ford_econoline_1999", "honda_accord_2014", "nissan_rogue_2020", "ram_1500_2018"),
+    }
+)
+"""Converted models kept out of training, by split; every other model (also one converted later) is a training
+model. Each held-out split has a sedan, an SUV and a pickup, the test split also a van. Models that look alike from
+outside stay in one split: both Camrys, both Silverados with the C-1500, and the Venza with its Lotus redesigns are
+training models."""
 
 
 def external_root() -> Path:
@@ -190,11 +215,19 @@ def real_model(model_id: str) -> VehicleModel:
     )
 
 
-def real_models_by_type() -> dict[VehicleType, list[str]]:
-    """Model ids of the converted models, by vehicle type."""
+def vehicle_split_of(key: str) -> AssetSplit:
+    """The split a converted model belongs to (HELD_OUT_VEHICLES)."""
+    return next((split for split, keys in HELD_OUT_VEHICLES.items() if key in keys), AssetSplit.TRAIN)
+
+
+def real_models_by_type(split: AssetSplit | None = None) -> dict[VehicleType, list[str]]:
+    """Model ids of the converted models of `split` (every model when None), by vehicle type."""
     models: dict[VehicleType, list[str]] = {}
 
     for key in available_keys():
+        if split is not None and vehicle_split_of(key) != split:
+            continue
+
         vehicle_type = load_geometry(key)["vehicle_type"]
         models.setdefault(VehicleType(vehicle_type), []).append(model_id_of(key, vehicle_type))
 

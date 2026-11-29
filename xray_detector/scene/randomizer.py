@@ -37,7 +37,7 @@ from xray_detector.scene.assets.humans import (
 )
 from xray_detector.scene.assets.library import AssetLibrary
 from xray_detector.scene.assets.plates import front_plate, random_plate_text
-from xray_detector.scene.assets.real_vehicles import available_keys
+from xray_detector.scene.assets.real_vehicles import VehicleSplit, available_keys
 from xray_detector.scene.assets.shielding import LEAD_THICKNESS_RANGE_M, case_for, lead_sheet
 from xray_detector.scene.assets.vehicles import (
     Seat,
@@ -269,6 +269,9 @@ class RandomizationConfig:
     """Vehicle models drawn from, uniformly (`python -m xray_detector catalog` lists them): converted models by key
     or id (`toyota_camry_2012`, `real_sedan/toyota_camry_2012`) or procedural ones by id (`vehicle_suv/007`).
     Empty: every model of the `vehicle_types`. The list is used as given in every split."""
+    vehicle_split: VehicleSplit = VehicleSplit.HELD_OUT
+    """Whether validation and test scenes use converted vehicles of their own, which no training scene uses
+    (`real_vehicles.HELD_OUT_VEHICLES`), or every split uses every model."""
     bodies: tuple[int, ...] = ()
     """Catalogue bodies (variant numbers) people are drawn from. Empty: the split's own bodies. The list is used as
     given in every split, so one that mixes splits gives up evaluation on unseen bodies."""
@@ -311,7 +314,7 @@ class SceneRandomizer:
     @classmethod
     def for_split(cls, split: AssetSplit, config: RandomizationConfig | None = None) -> SceneRandomizer:
         config = config or RandomizationConfig()
-        return cls(config, AssetLibrary(split, bodies=tuple(config.bodies)))
+        return cls(config, AssetLibrary(split, bodies=tuple(config.bodies), vehicle_split=config.vehicle_split))
 
     @cached_property
     def realistic(self) -> bool:

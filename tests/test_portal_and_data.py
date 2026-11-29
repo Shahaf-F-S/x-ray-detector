@@ -4,7 +4,14 @@ import numpy as np
 import pytest
 
 from xray_detector.cameras.camera import CameraRigSpec
-from xray_detector.data.generation import generate_dataset
+from xray_detector.data.generation import (
+    REUSED_ENTRY,
+    REUSED_ID_OFFSET,
+    check_vehicle_split,
+    generate_dataset,
+    generate_splits,
+    reuse_samples,
+)
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.storage import SampleStore, StoredSamples
 from xray_detector.geometry import box
@@ -12,6 +19,7 @@ from xray_detector.physics.attenuation import material_attenuation_table
 from xray_detector.physics.materials import Material
 from xray_detector.scanner.geometry import ScanView, row_to_lane_position
 from xray_detector.scanner.portal import Portal, ScannerState
+from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.assets.vehicles import Vehicle, VehicleOptions, VehicleType, sample_vehicle_model
 from xray_detector.scene.labels import DetectionClass, ObjectKind
 from xray_detector.scene.objects import Scene, SceneObject
@@ -120,3 +128,54 @@ def test_a_dataset_grows_in_place_and_trains_on_its_first_samples(preview_portal
 
     with pytest.raises(ValueError):
         generate_dataset(replace(config, base_seed=9), tmp_path, n_samples=1, start_id=3, show_progress=False)
+
+
+def test_generated_splits_use_their_own_vehicles_and_resume(preview_portal_spec, tmp_path):
+    config = SimulationConfig(portal=preview_portal_spec.with_views(ScanView.TRANSMISSION_TOP), cameras=None)
+    counts = {AssetSplit.TRAIN: 2, AssetSplit.VALIDATION: 1, AssetSplit.TEST: 1}
+    models = generate_splits(config, root=tmp_path, counts=counts, chunk=2, device="cpu")
+    assert set(models) == set(AssetSplit) and all(models.values())
+    stamps = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*.npz")}
+    assert len(stamps) == 4 and SampleStore(tmp_path / "test").read_manifest()["split"] == "test"
+    generate_splits(config, root=tmp_path, counts=counts, chunk=2, device="cpu")  # Complete: nothing to redo.
+    assert {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*.npz")} == stamps
+    topped_up = tmp_path / "topped_up"
+    bigger = {**counts, AssetSplit.TRAIN: 3}
+    generate_splits(config, root=topped_up, counts=bigger, chunk=2, device="cpu", reuse=tmp_path)
+    train = SampleStore(topped_up / "train")
+    assert train.sample_ids() == [0, REUSED_ID_OFFSET, REUSED_ID_OFFSET + 1]  # Two reused, one simulated.
+    assert train.read_manifest()[REUSED_ENTRY]["count"] == 2
+    assert SampleStore(topped_up / "test").sample_ids() == [REUSED_ID_OFFSET]
+
+
+def test_reuse_copies_only_passages_whose_vehicle_belongs_to_the_split(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    config = SimulationConfig(cameras=None)
+    SampleStore(source).write_manifest(
+        {"split": "train", "views": [v.value for v in config.portal.views], "cameras": False}
+    )
+    (source / "samples").mkdir()
+
+    for sample_id, model_id in enumerate(["vehicle_sedan/000", "vehicle_sedan/001", "vehicle_sedan/002"]):
+        record = f'{{"metadata": {{"sample_id": {sample_id}, "vehicle_model_id": "{model_id}"}}}}'
+        (source / "samples" / f"{sample_id:06d}.json").write_text(record, encoding="utf-8")
+        (source / "samples" / f"{sample_id:06d}.npz").write_bytes(bytes([sample_id]))
+
+    assert reuse_samples(source, target, config=config, limit=5) == 2  # Sedan 1 is a test vehicle.
+    store = SampleStore(target)
+    assert store.sample_ids() == [REUSED_ID_OFFSET, REUSED_ID_OFFSET + 2]
+    assert store.read_record(REUSED_ID_OFFSET + 2)["metadata"]["sample_id"] == REUSED_ID_OFFSET + 2
+    assert (target / "samples" / f"{REUSED_ID_OFFSET + 2:06d}.npz").read_bytes() == bytes([2])
+
+    with pytest.raises(ValueError, match="cameras"):
+        reuse_samples(source, target, config=SimulationConfig(), limit=5)
+
+
+def test_a_vehicle_model_in_training_and_test_is_reported(tmp_path):
+    for split, model_id in [("train", "real_sedan/a"), ("test", "real_sedan/a"), ("validation", "real_suv/b")]:
+        folder = tmp_path / split / "samples"
+        folder.mkdir(parents=True)
+        (folder / "000000.json").write_text(f'{{"metadata": {{"vehicle_model_id": "{model_id}"}}}}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="test: real_sedan/a"):
+        check_vehicle_split(tmp_path)

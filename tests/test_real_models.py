@@ -9,12 +9,16 @@ from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES
 from xray_detector.scene.assets.anatomy import SeatGeometry, anatomical_body, build_anatomical_human, seated_pose
 from xray_detector.scene.assets.catalog import AssetSplit
 from xray_detector.scene.assets.humans import ArmRest
+from xray_detector.scene.assets.library import AssetLibrary
 from xray_detector.scene.assets.real_vehicles import (
+    VehicleSplit,
     available_keys,
     build_real_vehicle,
+    key_of,
     load_geometry,
     model_id_of,
     real_model,
+    vehicle_split_of,
 )
 from xray_detector.scene.assets.vehicles import VehicleOptions
 from xray_detector.scene.labels import DetectionClass, ZoneKind
@@ -78,3 +82,17 @@ def test_a_realistic_sample_has_the_procedural_data_structure():
     assert any(o.label == DetectionClass.OCCUPANT for o in real.objects)
     assert SimulationConfig().randomization.realism == Realism.AUTO
     assert sample_record  # The stored record is built by the same code for both kinds of scene.
+
+
+def test_validation_and_test_scenes_use_vehicles_training_never_sees():
+    weights = RandomizationConfig().vehicle_types
+    rng = np.random.default_rng(5)
+    draws = 60
+
+    for split in AssetSplit:
+        keys = {key_of(AssetLibrary(split).real_vehicle_model(weights, rng).model_id) for _ in range(draws)}
+        assert {vehicle_split_of(key) for key in keys} == {split}
+
+    shared = AssetLibrary(AssetSplit.TRAIN, vehicle_split=VehicleSplit.SHARED)
+    keys = {key_of(shared.real_vehicle_model(weights, rng).model_id) for _ in range(draws * 3)}
+    assert {vehicle_split_of(key) for key in keys} == set(AssetSplit)

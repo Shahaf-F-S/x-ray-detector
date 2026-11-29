@@ -2,6 +2,7 @@
 and procedural catalogue vehicles (`vehicle_<type>/<variant>`)."""
 
 from xray_detector.scene.assets import real_vehicles, vehicles
+from xray_detector.scene.assets.catalog import AssetCatalog, AssetSplit
 from xray_detector.scene.assets.vehicles import Vehicle, VehicleModel, VehicleOptions
 
 
@@ -27,6 +28,17 @@ def resolve_vehicle_id(name: str) -> str:
         f"unknown vehicle model {name!r}. Converted models: {converted}. Procedural models are named by id, e.g. "
         "'vehicle_suv/007' (python -m xray_detector catalog lists every model)."
     )
+
+
+def split_of_vehicle(model_id: str) -> AssetSplit:
+    """The dataset split a vehicle model belongs to: a converted model's by `real_vehicles.HELD_OUT_VEHICLES`, a
+    procedural one's by the catalogue."""
+
+    if real_vehicles.is_real(model_id):
+        return real_vehicles.vehicle_split_of(real_vehicles.key_of(model_id))
+
+    family, variant = model_id.split("/", 1)
+    return AssetCatalog().split_of(family, int(variant))
 
 
 def build_vehicle(model: VehicleModel, options: VehicleOptions = VehicleOptions()) -> Vehicle:

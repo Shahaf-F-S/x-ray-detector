@@ -10,7 +10,7 @@ from xray_detector.scene.assets.anatomy import anatomical_body, anatomy_availabl
 from xray_detector.scene.assets.catalog import ANATOMY_FAMILY, HUMAN_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import sample_body_shape
 from xray_detector.scene.assets.real_threats import threat_keys, threat_records
-from xray_detector.scene.assets.real_vehicles import available_keys, load_geometry, model_id_of
+from xray_detector.scene.assets.real_vehicles import available_keys, load_geometry, model_id_of, vehicle_split_of
 from xray_detector.scene.assets.vehicles import VehicleType
 from xray_detector.scene.labels import ObjectKind
 from xray_detector.scene.randomizer import RandomizationConfig
@@ -43,9 +43,10 @@ def compact(numbers: Iterable[int]) -> str:
 
 
 def vehicle_lines() -> list[str]:
-    """Converted real vehicles (every split uses all of them), then the procedural catalogue by type and split."""
+    """Converted real vehicles with the split that draws each one, then the procedural catalogue by type and
+    split."""
     keys = available_keys()
-    lines = [f"Real vehicles ({len(keys)} converted; every split uses all of them):"]
+    lines = [f"Real vehicles ({len(keys)} converted; each split draws its own models):"]
 
     if not keys:
         lines.append("  none: python -m xray_detector import-models converts the downloaded models (README)")
@@ -53,8 +54,8 @@ def vehicle_lines() -> list[str]:
     for key in keys:
         g = load_geometry(key)
         lines.append(
-            f"  {key:<28}{model_id_of(key, vehicle_type=g['vehicle_type']):<38}{g['vehicle_type']:<10}"
-            f"{len(g['seats'])} seats  {g['length']:.2f} m  {g['title']}"
+            f"  {key:<28}{model_id_of(key, vehicle_type=g['vehicle_type']):<38}{g['vehicle_type']:<11}"
+            f"{vehicle_split_of(key).value:<12}{len(g['seats'])} seats  {g['length']:.2f} m  {g['title']}"
         )
 
     catalog = AssetCatalog()

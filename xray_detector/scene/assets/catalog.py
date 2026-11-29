@@ -3,7 +3,8 @@
 Every asset (vehicle model, body shape, weapon variant, ...) is identified by (family, variant
 index). Its fixed shape parameters are drawn from a generator seeded by that identity, so the same
 variant is identical in every sample. Splits are assigned per variant, so test vehicles, bodies and
-weapons are never seen during training (spec section 5.4.5).
+weapons are never seen during training (spec section 5.4.5). Converted real vehicles are split by
+`real_vehicles.HELD_OUT_VEHICLES`, converted threat models by `real_threats.threat_keys`.
 """
 
 import zlib

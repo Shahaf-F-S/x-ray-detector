@@ -30,7 +30,7 @@ import torch
 from xray_detector.cameras.person_detection import KeypointPersonDetector, PersonDetector, SimulatedPersonDetector
 from xray_detector.cameras.plate_reading import FastAlprPlateReader, PlateReader, SimulatedPlateReader
 from xray_detector.cameras.vehicle_identification import ZeroShotVehicleIdentifier
-from xray_detector.data.generation import generate_dataset
+from xray_detector.data.generation import CHUNK_SAMPLES, SPLIT_COUNTS, generate_dataset, generate_splits
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.data.storage import SampleStore, StoredSamples
 from xray_detector.data.summary import describe_dataset, describe_record
@@ -113,6 +113,19 @@ def cmd_generate(args: argparse.Namespace) -> None:
         workers=args.workers,
         device=args.device,
     )
+
+
+def cmd_generate_splits(args: argparse.Namespace) -> None:
+    counts = {AssetSplit.TRAIN: args.train, AssetSplit.VALIDATION: args.validation, AssetSplit.TEST: args.test}
+    config = _simulation_config(args, AssetSplit.TRAIN.value)
+    models = generate_splits(
+        config, root=args.out, counts=counts, chunk=args.chunk, device=args.device, reuse=args.reuse
+    )
+
+    for split, ids in models.items():
+        print(f"{split.value}: {len(ids)} vehicle models: {', '.join(sorted(ids))}")
+
+    print("validation and test share no vehicle model with training")
 
 
 def cmd_render(args: argparse.Namespace) -> None:
@@ -503,6 +516,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workers", type=int, default=0, help="CPU worker processes (0: simulate on --device)")
     p.add_argument("--device", default=None, help="cuda / cpu for workers=0 (default: cuda if available)")
     p.set_defaults(func=cmd_generate)
+
+    p = sub.add_parser(
+        "generate-splits",
+        help="simulate train, validation and test splits; validation and test vehicles are never in training",
+    )
+    _add_simulation_arguments(p)
+    p.add_argument("--out", required=True, help="dataset folder (train/, validation/ and test/ are written in it)")
+
+    for split, count in SPLIT_COUNTS.items():
+        p.add_argument(f"--{split.value}", type=int, default=count, help=f"{split.value} samples (default {count})")
+
+    p.add_argument("--chunk", type=int, default=CHUNK_SAMPLES, help="samples per simulating process")
+    p.add_argument("--reuse", help="dataset (train/, validation/, test/) whose passages that fit each split are copied")
+    p.add_argument("--views", nargs="*", choices=[v.value for v in ScanView])
+    p.add_argument("--no-cameras", action="store_true")
+    p.add_argument("--device", default=None, help="cuda / cpu (default: cuda if available)")
+    p.set_defaults(func=cmd_generate_splits)
 
     p = sub.add_parser("render", help="render one sample")
     _add_simulation_arguments(p)
