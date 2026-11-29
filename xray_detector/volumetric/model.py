@@ -10,7 +10,7 @@
 4. **Heads** per voxel: a centre heat map per class, the offset of the centre within the voxel and the box size
    (CenterNet in 3-D).
 
-Group norm keeps training independent of the batch size. The default width gives about 2.4 M parameters:
+Group norm keeps training independent of the batch size. The default width gives about 2.9 M parameters:
 large enough to combine five views, small enough to generalize from thousands of passages.
 """
 

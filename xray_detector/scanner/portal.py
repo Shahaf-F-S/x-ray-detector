@@ -1,6 +1,6 @@
 """The drive-through portal: reference physical setup, per-scan state, simulation and dose budget.
 
-Reference layout (lane frame, metres; see docs/SYSTEM_SPECIFICATION.md):
+Reference layout (lane frame, metres; see "Physical setup" in docs/reference.md):
 
     x_lane:  0.0            1.5             3.0             4.0             5.0
              TRANSMISSION   TRANSMISSION    BACKSCATTER     BACKSCATTER     BACKSCATTER

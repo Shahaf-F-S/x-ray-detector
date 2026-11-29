@@ -774,8 +774,9 @@ event = cameras.capture(time_s=t, stop_front_x_m=-0.3, stop_lateral_m=0.02)   # 
 | A different portal | Your own `PortalSpec` | Generate the training data with the same specification. |
 
 **Performance on the 6 GB laptop GPU:**
-- **Detector alone:** about 0.35 s per passage: 0.16 s to prepare the five views on the CPU, the rest the network and the decoding. Inside the live lane it is 0.8–0.9 s, because the next passage is being assembled at the same time.
-- **With every add-on** (plate reader, zero-shot identifier and occupancy fusion): about 1–1.5 s per passage once warm. The detector takes 0.8–1.0 s, the zero-shot identifier 0.2–0.4 s and the occupancy fusion 0.01 s. Loading the zero-shot model takes about 20 s when the lane starts. In a three-passage replay, delivered faster than a real lane, the times from passage end to decision were 3.6, 4.6 and 5.9 s, queueing included.
+- **Detector alone:** about 0.2 s per passage: 0.15 s to prepare the five views on the CPU, most of it projecting the voxel grid into the views, and 0.035 s for the network and the decoding. Inside the live lane it is 0.23–0.28 s, because the next passage is being assembled at the same time.
+- **With every add-on** (the simulated plate reader and person detector, the zero-shot identifier and the occupancy fusion): about 0.25–0.3 s per passage once warm. The detector takes 0.20–0.25 s, the zero-shot identifier 0.03 s (0.2 s for the first passage) and the occupancy fusion 0.004 s. Loading the zero-shot model takes about 20 s when the lane starts. In a four-passage replay, delivered faster than a real lane, the times from passage end to decision were 1.2, 1.4, 1.6 and 1.8 s, queueing included.
+- **The laptop's speed varies:** in a slower power or thermal state the same steps took 3–5 times as long. [From 2-D views to 3-D detections](docs/volumetric_detection.md#4-a-passage-in-real-time) breaks the time down by stage.
 - **Replay accuracy:** a replayed passage scores within 0.02 of the stored one, and 40 of 40 test passages were flagged identically.
 
 **Current limits:**
@@ -811,6 +812,10 @@ The demos in `demos/` cover physics, scenes, scans, datasets, the 3-D training, 
   - the physical portal and the data format;
   - lead shielding;
   - the inspection database, the viewer, the code style and the package layout.
+- **[From 2-D views to 3-D detections](docs/volumetric_detection.md)** explains the 3-D detector in depth:
+  - the sample and its shapes, and how the five views are projected into one voxel grid;
+  - how long a passage takes to simulate for training, and in a live lane;
+  - the network, layer by layer.
 - **Tests:** `python -m pytest`. They run on the CPU with procedural scenes.
 - **Code style** ([reference](docs/reference.md#code-style)): `tests/test_style.py` checks the layout and the imports. Format and check with:
 
