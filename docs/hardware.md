@@ -78,6 +78,8 @@ drift of 0.5 % (1σ).
 
 ## 4. Dose
 
+### 4.1 People in the scanned vehicle (computed by the code)
+
 Worst case per view: a person at the nearest admissible vehicle surface, at the slowest admissible speed (5 km/h).
 
 | View | Nearest distance to the source | Effective dose |
@@ -87,6 +89,69 @@ Worst case per view: a person at the nearest admissible vehicle surface, at the 
 | `backscatter_left`, `backscatter_right` | 1.10 m | 0.033 µSv each |
 | `backscatter_top` | 2.10 m | 0.013 µSv |
 | **Total per scan** | | **0.221 µSv**, under the ANSI N43.17 general-use limit of 0.25 µSv |
+
+A faster passage is a shorter exposure: 0.149 µSv per scan at the nominal 8 km/h, 0.119 µSv at 12 km/h.
+
+| Yearly limit | Applies to | Scans a year to reach it (0.221 µSv / 0.149 µSv per scan) |
+|---|---|---|
+| ANSI/HPS N43.17: 0.25 mSv | each person screened | about 1,130 / 1,680 |
+| ICRP 103: 1 mSv | members of the public | about 4,500 / 6,700 |
+| ICRP 103 / EU: 20 mSv (averaged over 5 years) | designated radiation workers | about 90,000 / 134,000 |
+
+A person scanned every working day (about 250 scans a year) receives 0.04–0.06 mSv a year. One scan is about
+33–50 minutes of natural background (about 2.4 mSv a year worldwide). Being scanned counts against the public and
+screening limits, employees included; the worker limits apply only to designated radiation workers.
+
+The figures use the ICRP 74 conversion coefficients (`physics/dosimetry.py`), to be checked against ICRP 116 before
+certification.
+
+### 4.2 Staff in a nearby booth (estimate, not computed by the code)
+
+A security employee who runs the lane from a booth beside it stands outside the beams. Their dose comes from
+radiation scattered by the scanned vehicle and from leakage through the tube housings. The code does not model
+either; this is an order-of-magnitude estimate built from its tube models:
+
+- **Scatter:** the kerma-area product of every beam per scan (from the tube spectra, currents and beam sizes)
+  times a scatter fraction of 1–2 × 10⁻³ per 400 cm² of beam at 1 m and 90° (the value used for shielding X-ray
+  rooms, which irradiate water-like patients rather than vehicles), over the squared distance.
+- **Leakage:** every tube leaking at the legal housing limit, 0.876 mGy/h at 1 m (100 mR/h), while its beam is on:
+  an upper bound, since real tubes usually leak far less.
+- **Workload:** 60 vehicles an hour, 8-hour shifts, 250 days a year (120,000 scans), at 8 km/h with each beam on for
+  6.4 m of travel.
+- **Units:** air kerma in mGy; at these energies the effective dose in mSv is up to about 1.4 times higher.
+
+**Per scan:**
+
+| Distance from the scanned vehicle | Scatter | Leakage at the legal limit (upper bound) |
+|---|---|---|
+| 3 m | 0.003–0.006 µGy | up to 0.39 µGy |
+| 5 m | 0.001–0.002 µGy | up to 0.14 µGy |
+| 8 m | 0.0005–0.0009 µGy | up to 0.05 µGy |
+
+**Per year from scatter** (120,000 scans; lead in the booth's walls and windows, narrow-beam transmission of the
+scattered spectrum, without build-up):
+
+| Distance | No shielding | 1 mm lead | 2 mm lead |
+|---|---|---|---|
+| 3 m | 0.4–0.8 mGy | 0.01–0.02 mGy | about 0.001 mGy |
+| 5 m | 0.14–0.28 mGy | 0.003–0.006 mGy | below 0.001 mGy |
+| 8 m | 0.05–0.11 mGy | about 0.002 mGy | negligible |
+
+Against the yearly limits of 1 mSv for staff who are not designated radiation workers and 20 mSv for those who are
+(ICRP 103 / EU; 50 mSv a year under US NRC rules):
+
+- **Scatter** is easy to deal with: 1 mm of lead cuts it about 50-fold. An unshielded booth 3 m from the beams could
+  reach 0.5–1 mSv a year, the public limit, so the booth must be shielded or placed farther away.
+- **Leakage** has to be measured. If all five tubes leaked at the legal limit, an unshielded booth at 3 m would
+  receive about 47 mGy a year, more than the worker limit. Leakage radiation is harder than scatter, so lead
+  attenuates it less than the table above shows.
+- **The usual practice:** a lead-lined booth with lead-glass windows, sized so that its occupant stays under the
+  public limit and confirmed by a radiation survey before use. The employee then needs no designation as a radiation
+  worker.
+
+The booth's position is not fixed by the project: the left stop camera is "at the booth window", 3.2 m beside the
+lane at the stop line, but the distance from the stop line to the beam planes is not specified. A real lane also
+switches the beams on only while a vehicle is in them.
 
 ## 5. Motion and lane sensors
 
@@ -146,4 +211,6 @@ On a real lane they are replaced by the pretrained Keypoint R-CNN person detecto
   dual-energy range;
 - the backscatter model's single-scatter approximation (multiple scattering and fluorescence are neglected), against
   Geant4 or GATE;
-- the dose-conversion coefficients and the dose limit that applies locally.
+- the dose-conversion coefficients and the dose limit that applies locally;
+- the staff dose (section 4.2): the tube housings' leakage and the booth's shielding, by a radiation survey of the
+  installed lane.
