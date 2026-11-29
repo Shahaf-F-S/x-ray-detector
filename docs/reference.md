@@ -191,7 +191,7 @@ The stop cameras are NIR cameras (480×300 in the simulation). The first three l
 | Front (stop-line gantry) | (1.5, 0, 2.4) m | (−2.6, 0, 1.1) m | 42° | occupants, make / model recognition |
 | Plate (kerb post) | (2.6, 0.6, 0.9) m | (−0.3, 0, 0.5) m | 24° | license plate (about 8,000 plate pixels) |
 
-Values marked *(verify)* in the source must be confirmed against vendor datasheets and local regulation: ICRP E/K coefficients, scatter-to-primary ratio, detector MTF, noise and afterglow.
+[Hardware](hardware.md) has the complete specification of the X-ray devices, lane sensors and cameras. Some values must be confirmed against vendor datasheets and local regulation before the simulation is relied on (its last section lists them): the dose-conversion (ICRP E/K) coefficients, the scatter-to-primary ratio, and the detectors' MTF, noise and afterglow.
 
 ## Data format
 

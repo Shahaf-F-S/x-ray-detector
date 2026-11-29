@@ -812,6 +812,7 @@ The demos in `demos/` cover physics, scenes, scans, datasets, the 3-D training, 
   - the physical portal and the data format;
   - lead shielding;
   - the inspection database, the viewer, the code style and the package layout.
+- **[Hardware](docs/hardware.md)** specifies every device the simulator models and the detector expects: the five X-ray views' tubes, detectors and geometry, the dose, the lane sensors, the stop cameras, and what a real lane must match.
 - **[From 2-D views to 3-D detections](docs/volumetric_detection.md)** explains the 3-D detector in depth:
   - the sample and its shapes, and how the five views are projected into one voxel grid;
   - how long a passage takes to simulate for training, and in a live lane;
