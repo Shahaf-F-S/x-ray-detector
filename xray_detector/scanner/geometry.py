@@ -20,9 +20,6 @@ from numpy.typing import NDArray
 
 from xray_detector.scanner.tracing import RayBundle
 
-RAY_PARALLEL_EPSILON = 1e-12
-"""Stand-in for a zero direction component in slab intersections (the ray is parallel to that slab)."""
-
 
 class Modality(Enum):
     TRANSMISSION = "transmission"
@@ -87,37 +84,10 @@ class FanGeometry:
         d /= np.linalg.norm(d, axis=1, keepdims=True)
         return np.column_stack([np.zeros(len(d)), d])
 
-    @cached_property
-    def neighbour_cosine(self) -> float:
-        """Cosine of the largest angle between adjacent rays."""
-        d = self.directions[:, 1:]
-        return float(np.min(np.sum(d[1:] * d[:-1], axis=1)))
-
     def row_through(self, point_yz: tuple[float, float]) -> int:
         """Index of the sample ray passing closest to a point of the scan plane."""
         to_point = np.asarray(point_yz) - np.asarray(self.source_yz)
         return int(np.argmax(self.directions[:, 1:] @ (to_point / np.linalg.norm(to_point))))
-
-    def rows_through(self, points_yz: NDArray) -> NDArray[np.int64]:
-        """Rows of the rays closest to points (N, 2) of the scan plane; -1 for points outside the fan."""
-        to_points = np.asarray(points_yz, dtype=np.float64) - np.asarray(self.source_yz)
-        to_points /= np.linalg.norm(to_points, axis=1, keepdims=True)
-        cosines = self.directions[:, 1:].astype(np.float32) @ to_points.T.astype(np.float32)
-        rows = np.argmax(cosines, axis=0)
-        best = cosines[rows, np.arange(len(rows))]
-        return np.where(best >= self.neighbour_cosine, rows, -1)
-
-    def chords_through(self, points_yz: NDArray, minimum_yz: NDArray, maximum_yz: NDArray) -> NDArray[np.float64]:
-        """Length inside an axis-aligned rectangle of the rays from the source through points (N, 2)."""
-        source = np.asarray(self.source_yz)
-        directions = np.asarray(points_yz, dtype=np.float64) - source
-        directions /= np.linalg.norm(directions, axis=1, keepdims=True)
-        directions[directions == 0.0] = RAY_PARALLEL_EPSILON
-        t0 = (np.asarray(minimum_yz) - source) / directions
-        t1 = (np.asarray(maximum_yz) - source) / directions
-        near = np.maximum(np.minimum(t0, t1).max(axis=1), 0.0)
-        far = np.maximum(t0, t1).min(axis=1)
-        return np.maximum(far - near, 0.0)
 
     def magnification_at(self, point_yz: tuple[float, float]) -> float:
         """Source-to-detector over source-to-point distance along the ray through the point."""
@@ -137,9 +107,6 @@ class ColumnGrid:
     @cached_property
     def centers(self) -> NDArray[np.float64]:
         return self.x_origin_m + self.pitch_m * np.arange(self.n_columns)
-
-    def column_of(self, x_m: float | NDArray) -> NDArray:
-        return (np.asarray(x_m) - self.x_origin_m) / self.pitch_m
 
 
 def scan_rays(

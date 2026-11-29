@@ -60,14 +60,10 @@ class StopPose:
     front_x_m: float
     lateral_offset_m: float
 
-    def _shift(self, vehicle_length_m: float) -> NDArray:
-        return np.array([self.front_x_m - vehicle_length_m, self.lateral_offset_m, 0.0])
-
-    def vehicle_to_stop(self, points: NDArray, vehicle_length_m: float) -> NDArray:
-        return np.asarray(points, dtype=np.float64) + self._shift(vehicle_length_m)
-
     def stop_to_vehicle(self, points: NDArray, vehicle_length_m: float) -> NDArray:
-        return np.asarray(points, dtype=np.float64) - self._shift(vehicle_length_m)
+        """Stop-line frame points in the vehicle frame (x from the rear bumper)."""
+        shift = np.array([self.front_x_m - vehicle_length_m, self.lateral_offset_m, 0.0])
+        return np.asarray(points, dtype=np.float64) - shift
 
 
 @dataclass(frozen=True)

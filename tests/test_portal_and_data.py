@@ -81,7 +81,7 @@ def test_label_box_contains_the_object_projection(portal, rng):
     top = scan.views[ScanView.TRANSMISSION_TOP]
     x0, y0, x1, y1 = top.footprints[0].box
     center = scene.objects[0].center
-    column = top.grid.column_of(center[0]) + 0.5
+    column = (center[0] - top.grid.x_origin_m) / top.grid.pitch_m + 0.5
     fan = portal.spec.views[ScanView.TRANSMISSION_TOP].fan
     row = fan.row_through((center[1], center[2])) + 0.5
     assert x0 <= column <= x1 and y0 <= row <= y1

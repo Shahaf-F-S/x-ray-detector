@@ -4,8 +4,7 @@ Alarms send the vehicle to secondary inspection; they come from the 3-D detector
 its persons with the stop cameras. Referrals ask the officer for an action the system cannot take (read the
 plate, when the lane runs a plate reader).
 
-Flag values are stored in the inspection database: never renumber or reuse them (8 and 16 were rule-based
-alarms; 64 and 256 were referrals of the model-based checks, removed with the model prior).
+Flag values are stored in the inspection database: once a lane has records, never renumber or reuse them.
 """
 
 from enum import Flag
@@ -20,9 +19,9 @@ class AlarmReason(Flag):
     """The scan detector found a concealed person."""
     HEAVY_METAL = 4
     """The scan detector found lead shielding."""
-    OCCUPANCY = 32
+    OCCUPANCY = 8
     """The scan shows a person in the cabin whom the stop cameras should see but do not."""
-    UNREAD_PLATE = 128
+    UNREAD_PLATE = 16
     """Referral: the plate reader could not read the license plate (operator entry needed)."""
 
 

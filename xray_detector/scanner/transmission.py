@@ -36,7 +36,6 @@ from xray_detector.scanner.motion import ColumnResampler, VehicleMotion, acquire
 from xray_detector.scanner.tracing import PathLengthReducer, trace
 from xray_detector.scanner.views import MIN_FOOTPRINT_CHORD_M, DeviceScene, ViewScan, extract_footprints
 
-LOW_ENERGY_CHANNEL, HIGH_ENERGY_CHANNEL = 0, 1
 MIN_ENERGY_KEV = 10.0
 """Photons below this energy never reach the detector through the tube filtration."""
 KV_HEADROOM = 1.03

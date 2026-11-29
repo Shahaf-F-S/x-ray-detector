@@ -221,7 +221,7 @@ A hidden person is found two independent ways, and either one raises an alarm:
    - *Who is seen:* a person counts as seen when a triangulated head lies in the top part of their 3-D box, or when they are the first person a single line of sight enters.
    - *The alarm:* a person who should be visible but whom no camera sees raises `OCCUPANCY`. This catches, for example, someone lying across the rear seats under a cover, whom the cameras do not see but the X-ray does.
 
-«HIDDEN_PEOPLE_RESULTS»
+The evaluation report measures each way on its own and both together (see *Evaluate it and read the report*). The camera rule is a second, independent line of evidence: it matters most on a real lane, where the detector meets what the simulation lacked.
 
 ### Lead covers
 
@@ -234,13 +234,13 @@ Physical limits apply:
 - behind 5–6 mm of steel, the lead and organic curves cross;
 - tungsten looks like steel.
 
-«LEAD_RESULTS» The [reference](docs/reference.md#lead-shielding-heavy-metal) has the details.
+The [reference](docs/reference.md#lead-shielding-heavy-metal) has the details.
 
 ### Weapons and explosives
 
 - **Weapons:** found mainly by shape and density. Steel is dense, and the side and top views together give its outline in 3-D.
 - **Explosives:**
-  - Organic explosives (C-4, TNT, ANFO, dynamite, smokeless powder) have the same material signature as food, water and people, so they are found by shape, wiring, detonators and where they are hidden. This is the hardest class: «EXPLOSIVE_RESULT» at 5 % false alarms on the 2000-passage test split.
+  - Organic explosives (C-4, TNT, ANFO, dynamite, smokeless powder) have the same material signature as food, water and people, so they are found by shape, wiring, detonators and where they are hidden. This is the hardest class.
   - Black and flash powder contain potassium, sulfur and chlorine, and do stand out by material ([separability table](reports/material_separability.md)).
 - **Look-alike cargo:** sugar, flour, cheese, honey and fertiliser are part of the training scenes, so the detector cannot learn that every dense organic block is an explosive.
 
@@ -363,11 +363,9 @@ generate_dataset(config, root="data/people/train", n_samples=100, device="cuda")
 
 The vehicle models are the only place the library's geometry is used: a scene is built inside a model's cabin, seats, cargo area and hiding places. The passage stores the model id as ground truth, for the summaries; nothing at inspection time reads it.
 
-**Datasets made with the model prior** (with `--model-prior`, before it was removed) still work unchanged. Their scans, camera frames and labels never depended on the prior; the stored prior arrays (`reference/<view>`, `cavities/<view>`) are skipped when samples are read.
-
 ### How long it takes
 
-- **Speed:** «GEN_SPEED»
+- **Speed:** about 14 s per passage on a 6 GB laptop GPU, with all five views and the cameras (12 passages took 166 s, start-up included). A 2000/500/500 dataset needs about 12 hours.
 - **Long runs slow down.** One process keeps every threat model it has drawn on the GPU. After about 250 passages it can outgrow a 6 GB card and slow to about 45 s per passage. Generate in chunks of 200 instead; the passages are identical either way:
 
 ```powershell
@@ -447,6 +445,8 @@ plot_cameras(sample.cameras, path="renders/passage7_cameras.png")
 
 ## 6. Train a model
 
+The project ships no trained weights: this trains the detector on a generated dataset.
+
 ```powershell
 python -m xray_detector train-volume --train data/xray3d/train --val data/xray3d/validation --out runs/volume --epochs 20 --batch-size 2 --accumulation 8
 ```
@@ -463,12 +463,11 @@ Check memory with `nvidia-smi` during the first epoch and step down if it nears 
 
 | Option | Use |
 |---|---|
-| `--epochs` | 20 is a good default. On 2000 passages the validation score levelled off after about 16 epochs. |
+| `--epochs` | 20 by default; `best.pt` keeps the best validation epoch. |
 | `--workers` | CPU processes that prepare batches (default 6; about the number of CPU cores minus two). |
 | `--train-count N` | Train on the first N passages, to compare dataset sizes on one folder. |
 | `--resume` | Continue an interrupted run from `checkpoint.pt`, with the same arguments. |
 | `--width` | Model size (default 32, 2.9 M parameters). |
-| `--init WEIGHTS` | Start from trained weights instead of a random initialisation (fine-tuning, for example on new data). |
 | `--augment NAME=VALUE ...` | Set augmentation modes (see *Augmentation modes*). |
 | `--no-augment` | Turn augmentation off. It is on by default: geometry, gain, spectrum, blur, noise and dead rows. |
 
@@ -500,7 +499,7 @@ Every epoch shows each training passage in a new variant, drawn from (seed, epoc
 | `speed_error_sigma` | off | Radar speed bias. The images are stretched along the vehicle against the geometry (about 0.005). |
 | `dropped_lines_max` | off | Lost detector read-outs per view. Each repeats the last good column over 1–4 columns. |
 
-The last three, the lane errors, are off by default so that existing runs stay reproducible. They draw from their own random stream, so turning them on leaves every other draw unchanged. To train for a real lane, turn them on at realistic values:
+The last three, the lane errors, are off by default. They draw from their own random stream, so turning them on leaves every other draw unchanged. To train for a real lane, turn them on at realistic values:
 
 ```powershell
 python -m xray_detector train-volume --train data/xray3d/train --val data/xray3d/validation --out runs/lane --augment lateral_error_sigma_m=0.01 speed_error_sigma=0.005 dropped_lines_max=2
@@ -552,18 +551,22 @@ if __name__ == "__main__":
 python -m xray_detector evaluate-volume --weights runs/volume/best.pt --data data/xray3d/test --report runs/volume/test_report.json
 ```
 
-«REPORT_BLOCK»
+This prints the report in plain language (it takes about 5 minutes for 500 passages) and saves the JSON. `report` prints it again later. The report has three tables:
+
+| Table | One row per | Columns |
+|---|---|---|
+| **Does the vehicle carry it?** | threat class, and any threat | passages carrying it, AUC, detection rate (Pd) at 1 % and at 5 % false alarms, the score threshold at 5 % |
+| **Where is it?** | class, occupants included | labelled objects, AP, median centre error; then the mean AP of the threat classes |
+| **Hidden people by occupancy** (datasets with cameras) | rule | Pd and false alarms of the X-ray's hidden-person class, of the camera rule (a person in the scan whom no camera sees), and of either (the lane's `OCCUPANCY` alarm) |
 
 **How to read it:**
 - **"Does the vehicle carry it?"** is the operational question, answered per vehicle.
   - **AUC** is the chance that a vehicle carrying the class scores higher than one without it: 0.5 is guessing, 1.0 is perfect.
-  - **Pd at 5 % FA** is the share of carrying vehicles stopped when the threshold is set so that 5 % of the vehicles without the class are stopped too. In the run above, 42 % of weapon-carrying vehicles are stopped at the cost of 1 clean vehicle in 20.
+  - **Pd at 5 % FA** is the share of carrying vehicles stopped when the threshold is set so that 5 % of the vehicles without the class are stopped too. A Pd of 30 % for weapons would mean 3 weapon-carrying vehicles in 10 are stopped, at the cost of 1 clean vehicle in 20.
   - **threshold** is the score that achieves that rate. The live lane uses these thresholds.
-- **"Where is it?"** scores the boxes. **AP** (average precision) is high only when detections land on the objects; the centre error is how far off they are.
+- **"Where is it?"** scores the boxes. A detection finds an object within 0.5 m for people and 0.25 m otherwise. **AP** (average precision) is high only when detections land on the objects; the centre error is how far off they are.
 - **Occupancy** combines the X-ray persons with the heads the stop cameras see. A person in the scan whose head should be visible but is not raises the alarm.
 - **Small counts are noisy.** With 150 positive passages, a detection rate is uncertain by about ±4 points.
-
-«NO_PRIOR_SECTION»
 
 **Scoring a single passage from Python**, at the report's operating point:
 
@@ -607,11 +610,13 @@ Or simulate passages on the fly, optionally with a settings file, and add the ad
 python -m xray_detector live --weights runs/volume/best.pt --report runs/volume/test_report.json --count 5 --plate-reader simulated --identify-vehicles --person-detector simulated --db records/lane1.sqlite --capture data/live/lane1
 ```
 
-This is a replay with every add-on, showing passage 7 of the 2000-passage run's test split:
+Each passage prints:
+- a headline: the passage, the decision (`SECONDARY`, `REFER` or `clear`) and its reasons, the vehicle's length and speed, and the time from the end of the passage to the decision;
+- with the add-ons, the plate and the vehicle with their confidences, and the occupancy (persons in the scan, heads seen, persons unseen);
+- the flagged classes, and every detection with its class, score, 3-D position and size;
+- on simulated and replayed feeds, a `truth` line with what the passage really carries; a real lane has none.
 
-«LIVE_OUTPUT»
-
-The time in brackets runs from the end of the passage to the decision. This was the first passage, so it includes loading the add-ons' networks. A replay also delivers passages faster than a real lane, so later ones wait in the queue. Simulated and replayed feeds print the `truth` line; a real lane has none.
+The first passage includes the detector's warm-up. A replay delivers passages faster than a real lane, so later ones wait in the queue.
 
 | Option | What it does |
 |---|---|
@@ -702,7 +707,13 @@ with InspectionDatabase("records/lane1.sqlite") as records:
     again = pipeline.inspect(sample, record=False)                    # re-analysed, e.g. with newer weights
 ```
 
-«EXAMPLE_OUTPUT»
+**On simulated or replayed passages**, use `SimulatedPlateReader` and `SimulatedPersonDetector` in place of fast-alpr and the keypoint detector: a simulation has no real plate or occupant photographs.
+
+The same records from the command line, one line per passage (id, time, lane, plate and confidence, vehicle, decision, reasons), then the storage used:
+
+```powershell
+python -m xray_detector records --db records/lane1.sqlite
+```
 
 **Write a feed for your controller.** A feed is any object with an `events()` method that yields these events in time order (`xray_detector.realtime.events`):
 
@@ -767,12 +778,12 @@ event = cameras.capture(time_s=t, stop_front_x_m=-0.3, stop_lateral_m=0.02)   # 
 
 **Performance on the 6 GB laptop GPU:**
 - **Detector alone:** about 0.35 s per passage: 0.16 s to prepare the five views on the CPU, the rest the network and the decoding. Inside the live lane it is 0.8–0.9 s, because the next passage is being assembled at the same time.
-«LIVE_TIMING»
+- **With every add-on** (plate reader, zero-shot identifier and occupancy fusion): about 1–1.5 s per passage once warm. The detector takes 0.8–1.0 s, the zero-shot identifier 0.2–0.4 s and the occupancy fusion 0.01 s. Loading the zero-shot model takes about 20 s when the lane starts. In a three-passage replay, delivered faster than a real lane, the times from passage end to decision were 3.6, 4.6 and 5.9 s, queueing included.
 - **Replay accuracy:** a replayed passage scores within 0.02 of the stored one, and 40 of 40 test passages were flagged identically.
 
 **Current limits:**
 - **The window line is estimated.** The occupancy fusion places it at 0.61 of the roof height read from the side view: within 0.20 m of the true one on the test passages (standard deviation 0.10 m). With the labelled persons, the camera rule catches 11.5 % of hidden-person passages this way, against 15.3 % with each vehicle's true window line, at the same 6.1 % false alarms.
-- **No "not inspectable" referral.** Thick lead the beam does not get through is found only by the detector's `HEAVY_METAL` class; without a reference of the empty vehicle, an opaque region cannot be told from a normally dense part such as the engine block.
+- **Opaque regions are not referred.** Lead too thick for the beam is found only by the detector's `HEAVY_METAL` class; the program does not tell an opaque region from a normally dense part such as the engine block.
 - **The zero-shot identifier is untested on real frames.** On the simulator's untextured renders it is near chance; judge it on real front-camera frames before relying on its records.
 
 ---
@@ -801,7 +812,7 @@ The demos in `demos/` cover physics, scenes, scans, datasets, the 3-D training, 
   - the 3-D detector's design;
   - the real vehicle, anatomy and threat models, and where to get them;
   - the physical portal and the data format;
-  - lead shielding, and why the detector has no model prior;
+  - lead shielding;
   - the inspection database, the viewer, the code style and the package layout.
 - **Tests:** `python -m pytest`. They run on the CPU with procedural scenes.
 - **Code style** ([reference](docs/reference.md#code-style)): `tests/test_style.py` checks the layout and the imports. Format and check with:

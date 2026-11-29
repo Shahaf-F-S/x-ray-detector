@@ -2,7 +2,7 @@
 
   transmission: [A_high / A_max, A_low / A_max, Z-proxy], Z-proxy = (A_low / A_high - R_lo) / (R_hi - R_lo)
                 (0 where the object is too thin for a meaningful ratio);
-  backscatter:  normalised intensity (the 3-D detector takes one channel of it).
+  backscatter:  normalised intensity.
 
 The detector sees the scan alone: nothing about the vehicle's make or model. Augmentation is applied by the 3-D
 dataset (`volumetric.dataset`), consistently in every view.
@@ -18,7 +18,10 @@ from numpy.typing import NDArray
 from xray_detector.data.sample import HIGH_ENERGY, LOW_ENERGY
 from xray_detector.scanner.geometry import Modality, ScanView
 
-ENCODED_CHANNELS: Final = 3
+TRANSMISSION_CHANNELS: Final = 3
+"""High and low energy, and the material proxy."""
+BACKSCATTER_CHANNELS: Final = 1
+"""Normalised intensity."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,17 +33,14 @@ class EncodingSpec:
     """Dual-energy ratio range mapped to the Z-proxy channel (organic ~1.09, steel 1.15-1.8)."""
     min_attenuation_for_ratio: float = 0.05
     backscatter_max: float = 1.5
-
-    @property
-    def channels(self) -> int:
-        return ENCODED_CHANNELS
+    """Normalised backscatter intensity mapped to 1.0."""
 
 
 def encode_view(data: NDArray[np.float32], view: ScanView, spec: EncodingSpec = EncodingSpec()) -> torch.Tensor:
-    """(C, H, W) raw view data -> (spec.channels, H, W) float tensor in [0, 1]."""
+    """(C, H, W) raw view data -> (TRANSMISSION_CHANNELS or BACKSCATTER_CHANNELS, H, W) float tensor in [0, 1]."""
 
     if view.modality != Modality.TRANSMISSION:
-        channels = np.repeat(data[:1] / spec.backscatter_max, ENCODED_CHANNELS, axis=0)
+        channels = data[:BACKSCATTER_CHANNELS] / spec.backscatter_max
 
     else:
         a_low, a_high = data[LOW_ENERGY], data[HIGH_ENERGY]

@@ -200,7 +200,6 @@ def cmd_train_volume(args: argparse.Namespace) -> None:
         num_workers=args.workers,
         output_dir=args.out,
         model=VolumeModelConfig(width=args.width),
-        initial_weights=args.init,
     )
     portal = _volume_portal(args)
     augmentation = None if args.no_augment else _augmentation(config.augmentation, args=args)
@@ -551,7 +550,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="NAME=VALUE",
         help="set augmentation modes, e.g. lateral_error_sigma_m=0.01 dropped_lines_max=2 shift_m=0.3,0.06,0.04",
     )
-    p.add_argument("--init", metavar="WEIGHTS", help="start from these trained weights (fine-tuning)")
     p.add_argument("--resume", action="store_true", help="continue from --out/checkpoint.pt (same arguments)")
     p.set_defaults(func=cmd_train_volume)
 

@@ -1,6 +1,5 @@
 """Record codec, inspection database and the end-to-end lane pipeline."""
 
-import sqlite3
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -207,17 +206,3 @@ def test_pipeline_without_add_ons_runs_the_detector_alone(sample, portal_spec):
     assert len(result.detections.detections) == len(sample.objects)
     assert not result.alarm & AlarmReason.UNREAD_PLATE  # No plate reader: nothing to refer.
     assert result.summary()["plate"] is None
-
-
-def test_database_refuses_files_written_with_model_verification(tmp_path):
-    path = tmp_path / "older.sqlite"
-    connection = sqlite3.connect(path)
-    connection.execute(
-        "CREATE TABLE passages (id INTEGER PRIMARY KEY AUTOINCREMENT, recorded_at TEXT NOT NULL, lane TEXT NOT NULL, "
-        "plate TEXT, plate_key TEXT, plate_confidence REAL NOT NULL, model_id TEXT, model_confidence REAL NOT NULL, "
-        "model_verified INTEGER NOT NULL, alarm INTEGER NOT NULL, summary TEXT NOT NULL)"
-    )
-    connection.close()
-
-    with pytest.raises(ValueError, match="model verification"):
-        InspectionDatabase(path)

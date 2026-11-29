@@ -77,7 +77,7 @@ class ArrayCodec:
         data = _decompress(payload, Compressor(header["compressor"]))
         values = _unshuffled(data, dtype=dtype, filters=filters).reshape(shape)
         values = np.cumsum(values, axis=-1, dtype=dtype) if Filter.DELTA in filters else values
-        quantum = header.get("quantum", 1)
+        quantum = header["quantum"]
         return (
             values if quantum == 1 else (values.astype(np.int64) * quantum).clip(0, np.iinfo(dtype).max).astype(dtype)
         )

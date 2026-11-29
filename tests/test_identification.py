@@ -1,4 +1,4 @@
-"""License plates, plate reading, zero-shot make / model recognition and the fan-geometry helpers they rely on."""
+"""License plates, plate reading and zero-shot make / model recognition."""
 
 import re
 
@@ -17,11 +17,9 @@ from xray_detector.cameras.vehicle_identification import (
 from xray_detector.cameras.vehicle_labels import library_labels, open_vocabulary, read_vocabulary, vehicle_label
 from xray_detector.importers.fe_vehicle import REAL_VEHICLE_SOURCES
 from xray_detector.physics.materials import Material
-from xray_detector.scanner.geometry import FanGeometry
 from xray_detector.scene.assets.plates import PLATE_LETTERS, front_plate, random_plate_text
 from xray_detector.scene.labels import ObjectKind
 
-TOP_FAN = FanGeometry(source_yz=(0.0, 5.0), path_yz=((2.0, -0.1), (-2.0, -0.1)), pitch_m=0.008)
 PLATE_PIXELS = 8000
 
 
@@ -64,21 +62,6 @@ def test_simulated_reader_reads_a_visible_plate(rng):
 def test_simulated_reader_cannot_read_a_tiny_plate(rng):
     reader = SimulatedPlateReader(rng, SimulatedPlateReaderSpec(read_probability=1.0))
     assert reader.read(_capture("12-345-67", visible_pixels=100)).text is None
-
-
-def test_rows_through_agrees_with_row_through_and_rejects_points_outside_the_fan():
-    points = np.array([[0.3, 1.0], [-0.7, 0.4], [1.2, 1.5], [8.0, 0.5]])
-    rows = TOP_FAN.rows_through(points)
-    assert list(rows[:3]) == [TOP_FAN.row_through(tuple(p)) for p in points[:3]]
-    assert rows[3] == -1
-
-
-def test_chords_through_a_rectangle():
-    chords = TOP_FAN.chords_through(
-        np.array([[0.0, 1.5], [1.5, 1.5]]), minimum_yz=np.array([-0.1, 1.0]), maximum_yz=np.array([0.1, 2.0])
-    )
-    assert chords[0] == pytest.approx(1.0)
-    assert chords[1] == pytest.approx(0.0)
 
 
 CAMRY, VENZA, VENZA_LOTUS = (

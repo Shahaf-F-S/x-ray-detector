@@ -47,9 +47,6 @@ LANE_ERROR_STREAM: Final = 7
 """Random stream of the lane-error modes, apart from the others so turning them on changes no other draw."""
 DROPPED_LINE_WIDTH_MAX: Final = 4
 """Widest lost read-out, in columns."""
-TRANSMISSION_CHANNELS: Final = 3
-"""High and low energy, and the material proxy (`detection.encoding`)."""
-BACKSCATTER_CHANNELS: Final = 1
 
 
 @dataclass(frozen=True)
@@ -194,9 +191,6 @@ class VolumeDataset(Dataset):
 
         if errors is not None and self.augmentation.dropped_lines_max:
             data = dropped_lines(data, rng=errors.rng, count_max=self.augmentation.dropped_lines_max)
-
-        if view.modality != Modality.TRANSMISSION:
-            return torch.from_numpy(np.clip(data[:1] / self.encoding.backscatter_max, 0.0, 1.0).astype(np.float32))
 
         return encode_view(data, view=view, spec=self.encoding)
 

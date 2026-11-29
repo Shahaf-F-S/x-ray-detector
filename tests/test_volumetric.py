@@ -10,11 +10,11 @@ from xray_detector.cameras.camera import CameraPosition, CameraRig
 from xray_detector.cameras.person_detection import PersonDetection
 from xray_detector.cli import _augmentation, build_parser
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
-from xray_detector.scanner.geometry import ScanView
+from xray_detector.detection.encoding import BACKSCATTER_CHANNELS, TRANSMISSION_CHANNELS
+from xray_detector.scanner.geometry import Modality, ScanView
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.volumetric.dataset import (
     CLASSES,
-    TRANSMISSION_CHANNELS,
     VIEWS,
     VolumeAugmentation,
     VolumeDataset,
@@ -51,13 +51,11 @@ def samples(portal, cpu):
     return [simulator.simulate(i) for i in (1, 2, 3)]
 
 
-def test_the_detector_sees_the_scan_alone(samples, portal):
+def test_views_are_encoded_into_their_input_channels(samples, portal):
     item = VolumeDataset(samples, portal=portal, volume=COARSE)[0]
-    assert all(
-        image.shape[0] == (TRANSMISSION_CHANNELS if view.modality.value == "transmission" else 1)
-        for view, image in item.images.items()
-    )
-    assert TRANSMISSION_CHANNELS == 3  # Attenuation at both energies and the material proxy: no model prior.
+    channels = {Modality.TRANSMISSION: TRANSMISSION_CHANNELS, Modality.BACKSCATTER: BACKSCATTER_CHANNELS}
+    assert all(image.shape[0] == channels[view.modality] for view, image in item.images.items())
+    assert all(0.0 <= image.min() and image.max() <= 1.0 for image in item.images.values())
 
 
 @pytest.mark.parametrize("view", VIEWS)
@@ -65,11 +63,12 @@ def test_fractional_rows_agree_with_the_nearest_ray(portal, view):
     fan = portal.views[view].fan
     rng = np.random.default_rng(0)
     points = np.column_stack([rng.uniform(-0.9, 0.9, 300), rng.uniform(0.1, 1.9, 300)])
-    rows, nearest = fractional_rows(fan, points), fan.rows_through(points)
-    covered = (nearest >= 0) & np.isfinite(rows)
-    assert covered.mean() > 0.95
+    rows = fractional_rows(fan, points)
+    inside = np.isfinite(rows)
+    nearest = np.array([fan.row_through(tuple(p)) for p in points[inside]])
+    assert inside.mean() > 0.95
     # Sub-row agreement; at the corner of an L-shaped array nearest-by-angle and by-arc differ slightly more.
-    assert np.abs(rows[covered] - nearest[covered]).max() <= 0.6
+    assert np.abs(rows[inside] - nearest).max() <= 0.6
 
 
 def test_object_centres_project_into_their_top_view_boxes(samples, portal):

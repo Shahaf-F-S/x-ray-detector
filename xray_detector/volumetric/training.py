@@ -46,8 +46,6 @@ class VolumeTrainingConfig:
     output_dir: str = "runs/volume"
     model: VolumeModelConfig = field(default_factory=VolumeModelConfig)
     augmentation: VolumeAugmentation = field(default_factory=VolumeAugmentation)
-    initial_weights: str | None = None
-    """Trained weights to start from (fine-tuning) instead of a random initialisation."""
 
 
 def make_loader(
@@ -86,11 +84,6 @@ class VolumeTrainer:
         torch.backends.cudnn.benchmark = self.device.type == "cuda"  # Fixed input sizes: tune convolutions once.
         self.train_set, self.validation_set = train_set, validation_set
         self.model = VolumeDetector(config.model).to(self.device)
-
-        if config.initial_weights:
-            state = torch.load(config.initial_weights, map_location=self.device, weights_only=True)
-            self.model.load_state_dict(state)
-
         self.train_loader = make_loader(train_set, config.batch_size, shuffle=True, num_workers=config.num_workers)
         self.validation_loader = (
             make_loader(

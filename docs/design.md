@@ -215,7 +215,7 @@ classDiagram
 - **Network:** `VolumeDetector` lifts the views into the voxel grid, fuses them in 3-D and predicts heat maps, offsets and sizes.
 - **Decoding:** `decode` turns the outputs into `Detections` in the vehicle frame.
 - **Thresholding:** `VolumeScanDetector.detect` applies the report's thresholds and returns `PassageDetections`.
-- **Training** uses the same dataset class, with augmentation, so training and inference prepare a passage identically. `VolumeTrainingConfig.initial_weights` starts from trained weights (fine-tuning).
+- **Training** uses the same dataset class, with augmentation, so training and inference prepare a passage identically.
 - **Augmentation** (`VolumeAugmentation`, drawn from seed, epoch and passage) has three groups:
   - geometry, applied to all views and the labels together;
   - signal, per view;
@@ -258,7 +258,7 @@ sequenceDiagram
 | Choose scene contents | `settings`, `catalog` | `load_scene_settings`, `scene_settings`, `RandomizationConfig` |
 | Generate passages | `generate` | `generate_dataset(SimulationConfig(...), root, n_samples)` |
 | Look at passages | `info`, `render`, `view` | `SampleStore.read`, `describe_sample`, `describe_dataset`, `plot_sample`, `plot_cameras` |
-| Train | `train-volume [--augment NAME=VALUE ...] [--init WEIGHTS]` | `VolumeTrainer(VolumeDataset(StoredSamples(...), augmentation=VolumeAugmentation(...)), ...).train()` |
+| Train | `train-volume [--augment NAME=VALUE ...]` | `VolumeTrainer(VolumeDataset(StoredSamples(...), augmentation=VolumeAugmentation(...)), ...).train()` |
 | Evaluate | `evaluate-volume`, `report` | `predict`, `evaluate`, `evaluate_occupancy`, `describe_report` |
 | Recognise the vehicle model (for the record) | `live --identify-vehicles`, `demos/demo_vehicle_identification.py` | `ZeroShotVehicleIdentifier.from_vocabulary().identify(capture)` → `VehicleIdentification`; `letterboxed_input` |
 | Detect in one passage | — | `VolumeScanDetector.from_weights(...).detect(sample)` |

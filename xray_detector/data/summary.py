@@ -31,7 +31,7 @@ def describe_record(record: dict[str, Any]) -> str:
     objects = record["objects"]
     flags = {c: any(o["label"] == c.name for o in objects) for c in sorted(THREAT_CLASSES)}
     views = ", ".join(f"{name} {tuple(v['shape'])}" for name, v in record["views"].items())
-    cameras = ", ".join(record["cameras"]["persons"]) if record.get("cameras") else "none"
+    cameras = ", ".join(record["cameras"]["persons"]) if record["cameras"] else "none"
     seed = "-".join(str(s) for s in md["seed"]) or "-"
     vehicle = (
         f"  vehicle   {md['vehicle_length_m']:.2f} m long (live passage: model and options are not in the scan)"
@@ -44,7 +44,7 @@ def describe_record(record: dict[str, Any]) -> str:
         f"Passage {md['sample_id']} ({md['split']} split, seed {seed})",
         vehicle,
         f"  scan      {md['speed_kmh']:.2f} km/h, lateral offset {md['lateral_offset_m']:+.3f} m "
-        f"(sensor {md['measured_lateral_offset_m']:+.3f} m), plate {md.get('license_plate') or '-'}",
+        f"(sensor {md['measured_lateral_offset_m']:+.3f} m), plate {md['license_plate'] or '-'}",
         f"  views     {views}",
         f"  cameras   {cameras}",
         "  contents  " + ", ".join(f"{c.name.lower()} {_yes(present)}" for c, present in flags.items()),

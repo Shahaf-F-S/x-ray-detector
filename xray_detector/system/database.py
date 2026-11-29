@@ -53,8 +53,6 @@ CREATE TABLE IF NOT EXISTS artifacts (
 """
 RECORD_ARTIFACT: Final = "record"
 RECORDED_COLUMNS: Final = "recorded_at, lane, plate, plate_confidence, vehicle, vehicle_confidence, alarm, summary"
-SCHEMA_MARK: Final = "vehicle"
-"""A column only this schema has: database files written with model verification lack it."""
 PASSAGE_COLUMNS: Final = "id, " + RECORDED_COLUMNS
 DEFAULT_QUERY_LIMIT: Final = 100
 SCAN_CODEC: Final = ArrayCodec(Filter.SHUFFLE)
@@ -156,11 +154,6 @@ class InspectionDatabase:
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.execute("PRAGMA journal_mode = WAL")
         self.connection.executescript(SCHEMA)
-        columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(passages)")}
-
-        if SCHEMA_MARK not in columns:
-            self.connection.close()
-            raise ValueError(f"{self.path} was written with model verification (an earlier schema): use a new file")
 
     def __enter__(self) -> InspectionDatabase:
         return self

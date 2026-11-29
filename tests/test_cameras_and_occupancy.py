@@ -27,12 +27,18 @@ def test_projection_and_back_projection_agree(rig):
 HEAD_M = np.array([2.6, 0.38, 1.12])
 """A driver's head in the vehicle frame (x from the rear bumper)."""
 LENGTH_M = 4.6
+HEAD_STOP_M = HEAD_M + np.array([POSE.front_x_m - LENGTH_M, POSE.lateral_offset_m, 0.0])
+"""The same head in the stop-line frame (inverse of `StopPose.stop_to_vehicle`)."""
+
+
+def test_stop_to_vehicle_maps_the_stop_frame_head_back():
+    assert np.allclose(POSE.stop_to_vehicle(HEAD_STOP_M[None], LENGTH_M)[0], HEAD_M)
 
 
 def _head_detection(rig, position: CameraPosition) -> PersonDetection:
     """A box around the projection of HEAD_M, with its head keypoint."""
     camera = rig.cameras[position]
-    pixel, depth = camera.project(POSE.vehicle_to_stop(HEAD_M[None], LENGTH_M))
+    pixel, depth = camera.project(HEAD_STOP_M[None])
     (u, v), half = pixel[0], 0.25 * camera.focal_px / depth[0]
     return PersonDetection(camera=position, box=(u - half, v - half, u + half, v + 3 * half), score=0.9, head=(u, v))
 

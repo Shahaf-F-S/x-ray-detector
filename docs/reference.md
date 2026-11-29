@@ -16,7 +16,7 @@ Results in simulation are only worth something if they carry over to real vehicl
 3. **Calibrate on validation, report on held-out test data.** The operating thresholds come from the evaluation report; results come from test passages, which use held-out bodies and threat variants and their own seeds.
 
    Caveat: earlier development looked at test-split passages, so the test assets are not perfectly fresh. A final acceptance test needs data the developers never saw, ideally real scans.
-4. **Use only what every lane has.** The detector reads the scan alone: no make, model or reference of the vehicle, which a real lane cannot know for most of its traffic (see *Why the detector has no model prior*). Training inputs and lane inputs are computed the same way, with the lateral-position sensor's reading; no ground-truth offsets are used.
+4. **Use only what every lane has.** The detector reads the scan alone: no make, model or reference of the vehicle, which a real lane cannot know for most of its traffic: it sees thousands of models, trims and years, and a library holds a few. Training inputs and lane inputs are computed the same way, with the lateral-position sensor's reading; no ground-truth offsets are used.
 
 ### Scene composition
 
@@ -222,7 +222,7 @@ Each sample contains one image per view.
 
 Objects also carry a fine-grained kind (handgun, pipe bomb, …), the concealment zone, the vehicle-frame position and the asset id. The image-level flag is `sample.hidden_flag`.
 
-**On disk:** a `.npz` file per sample with uint16 images (`view/<view>`, `camera/<position>`), and a `.json` file with annotations and metadata (see `data/storage.py`). The metadata keeps the library model the scene was built on as ground truth; nothing at inspection time reads it. Datasets generated with the former model prior also hold `reference/<view>` and `cavities/<view>` arrays; reading skips them.
+**On disk:** a `.npz` file per sample with uint16 images (`view/<view>`, `camera/<position>`), and a `.json` file with annotations and metadata (see `data/storage.py`). The metadata keeps the library model the scene was built on as ground truth; nothing at inspection time reads it.
 
 **Visualization:** transmission views use dual-energy pseudo-colour (orange = organic, green = mixed, blue = metal; dark = dense). Backscatter views are greyscale.
 
@@ -243,7 +243,7 @@ Lead's K-edge at 88 keV gives it a dual-energy ratio unlike steel or organic mat
 - Thick organic cargo seen lengthwise is also opaque.
 - Nothing can be inspected behind the engine block.
 
-There is no separate "not inspectable" referral: without a reference of the empty vehicle, a region the beam does not get through cannot be told from a normally dense part.
+A region the beam does not get through is not referred on its own: the scan alone cannot tell it from a normally dense part of the vehicle.
 
 ## The add-ons: plate reading and vehicle identification
 
@@ -253,33 +253,12 @@ The lane pipeline's add-ons read the stop cameras. Their results are recorded wi
   - On the 500 simulated test passages it is near chance (1.8 % right; 9.4 % over the library's 16 labels alone, against 6 % chance), at 122 ms per frame and about 3 GB of GPU memory. The simulator's untextured renders lack the paint, badges and grilles it recognises cars by, so only real camera frames can judge it.
 - **The occupancy fusion** (`volumetric/occupancy.py`) is the third add-on; see *3-D detector*.
 
-## Why the detector has no model prior
-
-Earlier versions identified the vehicle's model, verified it against the scan, and gave the detector the model's registered empty reference and its normally empty volumes as two extra input channels (the *model prior*), next to rule-based heavy-metal and empty-space checks against the same reference. They were removed, because a real lane cannot know most vehicles' models:
-- **A closed set.** The prior exists only for models in the library (18 crash-test vehicles here); a real lane sees thousands of models, trims and years, and every other vehicle had to run without it.
-- **The prior's gain shrinks when the detector learns without it.** On the 2000-passage dataset, detection rate at 5 % false alarms:
-
-| Class | Withheld in 10 % of training, with prior | ..., without | Withheld in 50 % of training, with prior | ..., without |
-|---|---|---|---|---|
-| Hidden person | 97 % | 94 % | 98 % | 98 % |
-| Lead cover | 85 % | 38 % | 79 % | 71 % |
-| Weapon | 42 % | 20 % | 37 % | 35 % |
-| Any threat | 79 % | 54 % | 85 % | 72 % |
-
-  Hidden people never needed it. Lead in the model's normally empty spaces did (72 % with the prior, 50 % without, for the detector trained half without it), but a lane gets that gain only for the vehicles it can identify and verify.
-- **The rule-based checks were evidence-grade.** On held-out passages with realistic vehicle-to-vehicle variation they found 15 % of lead covers, 2 % of weapons and 4 % of explosives while flagging 20 % of clean vehicles, and the verification limit calibrated on validation models referred 9 % of true models on unseen ones.
-- **The simulator flatters a reference.** In simulation the reference is the very mesh that was scanned; real references differ by trim, options, wear and aftermarket parts, so the real gain would be smaller and the false alarms higher.
-
-The detector without the prior: «NO_PRIOR_FINAL»
-
-The previous code is kept in `backups/before_prior_removal.zip`.
-
 ## Inspection record (database)
 
 Every passage is recorded with its complete inputs for later inspection (`system/database.py`). The store is SQLite in WAL mode, one file per lane controller.
 
 **Contents:**
-- **`passages` table:** time (UTC), lane, plate and confidence, recognised vehicle and confidence (from the add-ons; empty without them), alarm flags, and the JSON result. It is indexed by plate and by time. Database files written with model verification have another schema and are refused.
+- **`passages` table:** time (UTC), lane, plate and confidence, recognised vehicle and confidence (from the add-ons; empty without them), alarm flags, and the JSON result. It is indexed by plate and by time.
 - **`artifacts` table:** every scan view (uint16), every camera frame, and the acquisition record as self-describing compressed blobs. `load_sample` rebuilds the passage, so it can be re-analysed with newer software.
 
 **Compression** (`system/codec.py`) is lossless:

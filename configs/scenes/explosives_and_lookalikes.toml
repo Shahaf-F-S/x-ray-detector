@@ -1,5 +1,5 @@
 # More explosives, more gunpowder and more look-alike goods: for training the explosive class.
-#   python -m xray_detector generate --settings configs/scenes/explosives_and_lookalikes.toml --out data/explosives/train --split train --count 500 --model-prior
+#   python -m xray_detector generate --settings configs/scenes/explosives_and_lookalikes.toml --out data/explosives/train --split train --count 500
 
 clutter_mean_count = 5.0
 

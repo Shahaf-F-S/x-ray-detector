@@ -122,13 +122,13 @@ def _visibility_from_json(d: dict[str, Any]) -> ObjectVisibility:
     return ObjectVisibility(
         box=tuple(d["box"]) if d["box"] else None,
         visible_fraction=d["visible_fraction"],
-        visible_pixels=d.get("visible_pixels", 0),
+        visible_pixels=d["visible_pixels"],
     )
 
 
 def _cameras_from_json(d: dict[str, Any], images: dict[CameraPosition, np.ndarray]) -> CameraCapture:
     frames = {}
-    plates = d.get("plates", {})
+    plates = d["plates"]
 
     for name, persons in d["persons"].items():
         position = CameraPosition(name)
@@ -145,8 +145,8 @@ def _cameras_from_json(d: dict[str, Any], images: dict[CameraPosition, np.ndarra
         measured_pose=StopPose(**d["measured_pose"]),
         vehicle_length_m=d["vehicle_length_m"],
         frames=frames,
-        true_plate=d.get("true_plate", ""),
-        true_model_id=d.get("true_model_id", ""),
+        true_plate=d["true_plate"],
+        true_model_id=d["true_model_id"],
     )
 
 
@@ -175,12 +175,6 @@ def sample_arrays(sample: ScanSample) -> dict[str, np.ndarray]:
         arrays.update({f"{CAMERA_PREFIX}{p.value}": f.image for p, f in sample.cameras.frames.items()})
 
     return arrays
-
-
-def is_sample_array(name: str) -> bool:
-    """Whether a stored array is one of a sample's images. Datasets generated before the model prior was removed
-    also hold its 'reference/<view>' and 'cavities/<view>' arrays; they are not read."""
-    return name.startswith((VIEW_PREFIX, CAMERA_PREFIX))
 
 
 def sample_from_record(record: dict[str, Any], arrays: dict[str, np.ndarray]) -> ScanSample:
@@ -264,7 +258,7 @@ class SampleStore:
         record = json.loads(stem.with_suffix(".json").read_text(encoding="utf-8"))
 
         with np.load(stem.with_suffix(".npz")) as arrays:
-            return sample_from_record(record, {k: arrays[k] for k in arrays.files if is_sample_array(k)})
+            return sample_from_record(record, {k: arrays[k] for k in arrays.files})
 
 
 class SampleSource(Protocol):

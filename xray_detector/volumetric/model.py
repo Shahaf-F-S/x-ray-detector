@@ -15,16 +15,18 @@ large enough to combine five views, small enough to generalize from thousands of
 """
 
 from dataclasses import dataclass
+from typing import Final
 
 import torch
 import torch.nn.functional as F
 from torch import nn
 
+from xray_detector.detection.encoding import BACKSCATTER_CHANNELS, TRANSMISSION_CHANNELS
 from xray_detector.scanner.geometry import Modality, ScanView
-from xray_detector.volumetric.dataset import BACKSCATTER_CHANNELS, CLASSES, TRANSMISSION_CHANNELS, VIEWS
+from xray_detector.volumetric.dataset import CLASSES, VIEWS
 
-HEATMAP_PRIOR = 0.01
-"""Initial centre probability (focal-loss initialisation)."""
+INITIAL_CENTRE_PROBABILITY: Final = 0.01
+"""Centre probability the heat map starts from (focal-loss initialisation of its bias)."""
 OFFSET_CHANNELS = SIZE_CHANNELS = 3
 
 
@@ -160,7 +162,7 @@ class DetectionHead(nn.Module):
 
         with torch.no_grad():
             self.out.bias.zero_()
-            self.out.bias[:classes] = float(torch.logit(torch.tensor(HEATMAP_PRIOR)))
+            self.out.bias[:classes] = float(torch.logit(torch.tensor(INITIAL_CENTRE_PROBABILITY)))
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         out = self.out(self.shared(x))
