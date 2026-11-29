@@ -30,6 +30,20 @@ const MODE_LEGENDS = {
   high: [["#f4f4f4", "Transparent"], ["#202020", "Dense"]],
   low: [["#f4f4f4", "Transparent"], ["#202020", "Dense"]],
 };
+// The input volume's layers (volumetric.input_volume.VolumeLayer): value, label, what a voxel shows.
+const VOLUME_LAYERS = [
+  ["transmission_both", "Top and side transmission", "The smaller of the two transmission views: bright only where both rays through a voxel are dense, at the object itself or where the rays of two other objects cross (a ghost the network has to rule out)."],
+  ["transmission_top", "Top transmission", "High-energy attenuation along the top view's ray through each voxel: dense matter smears along the rays from above."],
+  ["transmission_side", "Side transmission", "High-energy attenuation along the side view's ray through each voxel: dense matter smears across the vehicle."],
+  ["backscatter_any", "Backscatter, strongest", "The strongest of the three backscatter views: what lies near the sides and under the roof."],
+  ["backscatter_left", "Backscatter left", "Backscatter along the left view's pencil beams: what lies near the vehicle's left side."],
+  ["backscatter_right", "Backscatter right", "Backscatter along the right view's pencil beams: what lies near the vehicle's right side."],
+  ["backscatter_top", "Backscatter top", "Backscatter along the top view's pencil beams: what lies under the roof."],
+];
+const DENSITY_RAMP = ["#1c5cab", "#2a78d6", "#3987e5", "#6da7ec", "#9ec5f4", "#cde2fb"]; // One hue, dark to light; the darkest step stays visible on the black stage.
+const BYTE_MAX = 255;
+const VOLUME_POINT_SIZE = 1.25; // Voxels: perspective points are drawn smaller than their world size.
+const VOLUME_OPACITY = 0.7;
 const ZONE_COLORS = {
   cargo_area: "#f59e0b",
   rear_seat_area: "#a78bfa",
@@ -172,6 +186,13 @@ const state = {
   seeThrough: true,
   stage: null,
   sampleScene: null,
+  volumeLayer: "transmission_both",
+  volumeThreshold: 0.5,
+  volumeMaterial: false,
+  volumeBoxes: true,
+  volumeScene: null,
+  volumeLegend: null,
+  volume: null,
 };
 
 const models = {
@@ -307,7 +328,19 @@ class Scene3D {
     for (const child of [...this.content.children]) {
       this.content.remove(child);
       if (child.userData.ownGeometry) child.geometry.dispose();
+      if (child.userData.ownMaterial) child.material.dispose();
     }
+  }
+
+  addPoints(positions, colors, size) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    const material = new THREE.PointsMaterial({ size, vertexColors: true, transparent: true, opacity: VOLUME_OPACITY, depthWrite: false });
+    const points = new THREE.Points(geometry, material);
+    points.userData.ownGeometry = true;
+    points.userData.ownMaterial = true;
+    this.content.add(points);
   }
 
   addSolids(solids, { opacity = 1, showInner = false } = {}) {
@@ -721,16 +754,161 @@ function renderSample() {
     toggle("See-through", state.seeThrough, (v) => ((state.seeThrough = v), drawSampleScene(true))),
   );
 
+  const volumeBox = el("div", { class: "viewer3d" });
+  state.volumeLegend = el("div", { class: "legend" });
+  state.volume = null;
+
   $("#sample-view").replaceChildren(
     header,
-    el("div", { class: "grid" }, el("div", { class: "stack" }, scanCard, objectsCard(record), sceneCard), el("div", { class: "stack" }, infoCard(record), camerasCard(record))),
+    el(
+      "div",
+      { class: "grid" },
+      el("div", { class: "stack" }, scanCard, volumeCard(volumeBox), objectsCard(record), sceneCard),
+      el("div", { class: "stack" }, infoCard(record), camerasCard(record)),
+    ),
   );
 
   const shape = record.views[state.view].shape;
   state.stage.setImage(apiUrl("/api/image", { split: md.split, id: md.sample_id, view: state.view, mode: state.mode }), shape[2], shape[1]);
   drawBoxes();
+  state.volumeScene = new Scene3D(volumeBox, "The five views in the detector's 5 cm voxel grid; drag to orbit, scroll to zoom");
+  loadVolume();
   state.sampleScene = new Scene3D(sceneBox, "Catalogue model with this passage's fuel, spare wheel and false floor; drag to orbit, scroll to zoom");
   drawSampleScene(false);
+}
+
+// ------------------------------------------------------------------ the detector's 3-D input
+
+function volumeCard(volumeBox) {
+  const layers = el(
+    "select",
+    { title: "What each voxel shows", onchange: (event) => ((state.volumeLayer = event.target.value), loadVolume()) },
+    VOLUME_LAYERS.map(([value, label]) => el("option", { value, text: label, selected: value === state.volumeLayer })),
+  );
+  const thresholdLabel = el("span", { class: "toggle", text: `Above ${percent(state.volumeThreshold)}` });
+  const threshold = el("input", {
+    type: "range",
+    min: 0.05,
+    max: 0.95,
+    step: 0.05,
+    value: state.volumeThreshold,
+    title: "Show voxels above this share of the layer's strongest signal",
+    oninput: (event) => {
+      state.volumeThreshold = Number(event.target.value);
+      thresholdLabel.textContent = `Above ${percent(state.volumeThreshold)}`;
+      drawVolume(true);
+    },
+  });
+  return card(
+    "What the 3-D detector receives",
+    el("div", {}, volumeBox, state.volumeLegend),
+    layers,
+    thresholdLabel,
+    threshold,
+    toggle("Material colour", state.volumeMaterial, (value) => ((state.volumeMaterial = value), drawVolume(true))),
+    toggle("Boxes", state.volumeBoxes, (value) => ((state.volumeBoxes = value), drawVolume(true))),
+  );
+}
+
+async function loadVolume() {
+  const scene = state.volumeScene;
+  const record = state.record;
+  const layer = state.volumeLayer;
+  const md = record.metadata;
+  if (!(await scene.init())) return;
+  const note = el("div", { class: "message", text: "Projecting the five views into the voxel grid…" });
+  scene.container.querySelectorAll(".message").forEach((node) => node.remove());
+  scene.container.append(note);
+
+  try {
+    const payload = await api("/api/volume", { split: md.split, id: md.sample_id, layer });
+    if (state.record !== record || state.volumeScene !== scene || state.volumeLayer !== layer) return;
+    note.remove();
+    state.volume = {
+      record,
+      shape: payload.shape,
+      voxel: payload.voxel_m,
+      minimum: payload.minimum_m,
+      values: decodeBytes(payload.values),
+      material: payload.material ? decodeBytes(payload.material) : null,
+    };
+    drawVolume(state.volumeScene.framed);
+  } catch (error) {
+    note.className = "message error";
+    note.textContent = error.message;
+  }
+}
+
+function decodeBytes(base64) {
+  return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+}
+
+function rampColor(stops, t, target) {
+  const x = clamp(t, 0, 1) * (stops.length - 1);
+  const i = Math.min(Math.floor(x), stops.length - 2);
+  return target.copy(stops[i]).lerp(stops[i + 1], x - i);
+}
+
+function drawVolume(keepView) {
+  const scene = state.volumeScene;
+  const volume = state.volume;
+  if (!scene || !scene.renderer || !volume || volume.record !== state.record) return;
+  const [nx, ny, nz] = volume.shape;
+  const [x0, y0, z0] = volume.minimum;
+  const d = volume.voxel;
+  const cut = Math.round(state.volumeThreshold * BYTE_MAX);
+  const byMaterial = state.volumeMaterial && volume.material !== null;
+  const stops = (byMaterial ? MATERIAL_LEGEND.map(([color]) => color) : DENSITY_RAMP).map((color) => new THREE.Color(color));
+  const color = new THREE.Color();
+  const positions = [];
+  const colors = [];
+  let index = 0;
+
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < ny; j++) {
+      for (let k = 0; k < nz; k++, index++) {
+        const value = volume.values[index];
+        if (value < cut) continue;
+        positions.push(x0 + (i + 0.5) * d, y0 + (j + 0.5) * d, z0 + (k + 0.5) * d);
+        rampColor(stops, byMaterial ? volume.material[index] / BYTE_MAX : (value - cut) / Math.max(BYTE_MAX - cut, 1), color);
+        colors.push(color.r, color.g, color.b);
+      }
+    }
+  }
+
+  scene.clear();
+  scene.addPoints(new Float32Array(positions), new Float32Array(colors), VOLUME_POINT_SIZE * d);
+
+  if (state.volumeBoxes) {
+    for (const o of state.record.objects) {
+      scene.addWireBox(o.center_m.map((c, a) => c - o.size_m[a] / 2), o.center_m.map((c, a) => c + o.size_m[a] / 2), classColor(o.label));
+    }
+  }
+
+  const maximum = [x0 + nx * d, y0 + ny * d, z0 + nz * d];
+  scene.frame(volume.minimum, maximum, keepView);
+  renderVolumeLegend(positions.length / 3, byMaterial);
+}
+
+function renderVolumeLegend(count, byMaterial) {
+  const description = (VOLUME_LAYERS.find(([value]) => value === state.volumeLayer) || [])[2];
+  const ramp = el(
+    "span",
+    {},
+    el("i", { class: "ramp", style: { background: `linear-gradient(90deg, ${DENSITY_RAMP.join(", ")})` } }),
+    "weaker to stronger",
+  );
+  const swatches = MATERIAL_LEGEND.map(([color, text]) => el("span", {}, el("i", { class: "swatch", style: { background: color } }), text));
+  const materialNote = el("span", {
+    class: "legend-note",
+    text: "Material comes from the dual-energy ratio of the rays through each voxel, as in the 2-D material view. Where those rays are nearly opaque the ratio means little, and the 2-D view draws such pixels dark.",
+  });
+  state.volumeLegend.replaceChildren(
+    ...(byMaterial ? swatches : [ramp]),
+    el("span", { text: `${count.toLocaleString()} voxels shown` }),
+    el("span", { class: "legend-note", text: description }),
+    ...(byMaterial ? [materialNote] : []),
+  );
 }
 
 function drawBoxes() {

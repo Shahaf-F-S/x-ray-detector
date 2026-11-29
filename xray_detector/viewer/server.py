@@ -20,6 +20,7 @@ from xray_detector.scene.assets.humans import HumanPose
 from xray_detector.scene.assets.vehicles import VehicleOptions
 from xray_detector.viewer.browse import DataRoot, ImageMode, LabelFilter
 from xray_detector.viewer.models import catalog_payload, human_payload, vehicle_payload
+from xray_detector.volumetric.input_volume import VolumeLayer
 
 STATIC_DIR: Final = Path(__file__).parent / "static"
 DEFAULT_HOST: Final = "127.0.0.1"
@@ -38,6 +39,7 @@ class Route(Enum):
     SAMPLE = "/api/sample"
     IMAGE = "/api/image"
     CAMERA = "/api/camera"
+    VOLUME = "/api/volume"
     CATALOG = "/api/catalog"
     VEHICLE = "/api/vehicle"
     HUMAN = "/api/human"
@@ -73,6 +75,9 @@ class ViewerHandler(BaseHTTPRequestHandler):
         except BadRequest as error:
             self._error(HTTPStatus.BAD_REQUEST, message=str(error))
 
+        except ValueError as error:  # A valid request for something this sample cannot give (its input volume).
+            self._error(HTTPStatus.UNPROCESSABLE_CONTENT, message=str(error))
+
         except (KeyError, FileNotFoundError) as error:
             self._error(HTTPStatus.NOT_FOUND, message=str(error).strip("'\""))
 
@@ -107,6 +112,11 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 split = self.server.data.split(_text(query, "split"))
                 png = split.camera_png(_integer(query, "id"), position=_text(query, "position"))
                 self._send(png, content_type="image/png", cache=IMMUTABLE_IMAGES)
+
+            case Route.VOLUME:
+                split = self.server.data.split(_text(query, "split"))
+                layer = _enum(VolumeLayer, query.get("layer", VolumeLayer.TRANSMISSION_BOTH.value))
+                self._json(split.volume_payload(_integer(query, "id"), layer=layer))
 
             case Route.CATALOG:
                 self._json(_catalog())

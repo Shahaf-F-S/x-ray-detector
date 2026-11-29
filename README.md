@@ -414,7 +414,7 @@ Passage 7 (test split, seed 1-2-7)
 python -m xray_detector render --data data/real_full/test --id 7 --out renders/passage7.png
 ```
 
-**Browse everything** in a local web viewer at http://127.0.0.1:8765. It filters by class and vehicle, zooms into the scans, shows the camera frames, and shows every vehicle and body in 3-D ([details](docs/reference.md#viewer)):
+**Browse everything** in a local web viewer at http://127.0.0.1:8765. It filters by class and vehicle, zooms into the scans, shows the camera frames, shows every vehicle and body in 3-D, and shows each passage in 3-D as the detector receives it, with the five views projected into its voxel grid ([details](docs/reference.md#viewer)):
 
 ```powershell
 python -m xray_detector view --data data/real_full

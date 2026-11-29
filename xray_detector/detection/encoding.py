@@ -22,6 +22,12 @@ TRANSMISSION_CHANNELS: Final = 3
 """High and low energy, and the material proxy."""
 BACKSCATTER_CHANNELS: Final = 1
 """Normalised intensity."""
+ENCODED_HIGH_ENERGY: Final = 0
+"""Channel of an encoded transmission view that holds the high-energy attenuation."""
+ENCODED_MATERIAL: Final = 2
+"""Channel of an encoded transmission view that holds the material proxy."""
+ENCODED_BACKSCATTER: Final = 0
+"""Channel of an encoded backscatter view that holds the intensity."""
 
 
 @dataclass(frozen=True, slots=True)

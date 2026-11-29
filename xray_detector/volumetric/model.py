@@ -200,15 +200,22 @@ class VolumeDetector(nn.Module):
         return self.head(fused)
 
     def _lift(self, image: torch.Tensor, grid: torch.Tensor, index: int, view: ScanView) -> torch.Tensor:
-        batch, nx, ny, nz, _ = grid.shape
         encoder = self.encoders[view.modality.value]
         features = (
             encoder(image.contiguous(memory_format=torch.channels_last)) + self.view_bias[index][None, :, None, None]
         )
-        flat = grid.reshape(batch, nx, ny * nz, 2).to(features.dtype)
-        sampled = F.grid_sample(features, flat, mode="bilinear", padding_mode="zeros", align_corners=False)
-        covered = (flat.abs() <= 1.0).all(dim=-1, keepdim=True).permute(0, 3, 1, 2).to(features.dtype)
-        return torch.cat([sampled, covered], dim=1).reshape(batch, -1, nx, ny, nz)
+        return lift(features, grid=grid)
+
+
+def lift(features: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
+    """Every voxel samples a view's (B, C, H, W) features where it projects (bilinear, zero outside the view), plus
+    a flag for whether the view covers it: (B, C + 1, nx, ny, nz), the flag last. `grid`: (B, nx, ny, nz, 2)
+    `grid_sample` coordinates of every voxel in the view."""
+    batch, nx, ny, nz, _ = grid.shape
+    flat = grid.reshape(batch, nx, ny * nz, 2).to(features.dtype)
+    sampled = F.grid_sample(features, flat, mode="bilinear", padding_mode="zeros", align_corners=False)
+    covered = (flat.abs() <= 1.0).all(dim=-1, keepdim=True).permute(0, 3, 1, 2).to(features.dtype)
+    return torch.cat([sampled, covered], dim=1).reshape(batch, -1, nx, ny, nz)
 
 
 def parameter_count(model: nn.Module) -> int:

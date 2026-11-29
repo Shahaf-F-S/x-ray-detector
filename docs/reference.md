@@ -289,13 +289,18 @@ See `demos/demo_inspection.py`.
   - step through the list with the arrow keys;
   - show a scan as dual-energy material colour, or high or low kV;
   - zoom and pan the scan; hover or click a labelled object to highlight it;
-  - see the passage's vehicle, options and scan conditions, the stop-camera frames, and a 3-D view of the catalogue vehicle with the labelled objects.
+  - see the passage's vehicle, options and scan conditions, the stop-camera frames, and a 3-D view of the catalogue vehicle with the labelled objects;
+  - see the passage as the 3-D detector receives it: the five views lifted into its 5 cm voxel grid with the network's own projection (`volumetric.input_volume`), shown as voxels above an adjustable threshold, with the labelled boxes.
+    - **Top and side transmission:** where both views' rays through a voxel are dense: at the object, or at a ghost crossing of two other objects' rays.
+    - **One view alone:** what it shows along its rays, so its dense matter smears along them.
+    - **Backscatter:** what lies near the sides and under the roof.
 - **Models:** every vehicle model and body of the catalogue in 3-D, with its split.
   - Vehicles show dimensions, seat hip points, the normally empty zones, and the passage options (fuel, spare wheel, false floor).
   - Bodies show each pose and new draws of its joint-angle variation; see-through mode shows lungs and bones.
 - **Limits:**
   - The 3-D vehicle is the catalogue model; a passage's own variation (sag, part shifts, accessories) is not shown.
   - The 3-D view loads three.js from cdn.jsdelivr.net; everything else works offline.
+  - The detector's 3-D input takes about 1 s per passage to compute. It assumes the reference portal (`DataRoot(path, portal=...)` names another); a passage scanned with another portal shows an error instead.
   - Datasets generated before a change to the scene code still show their stored scans and labels, but the catalogue model can differ from what was scanned.
 
 ## Code style

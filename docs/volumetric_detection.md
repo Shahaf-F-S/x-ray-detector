@@ -71,6 +71,9 @@ Each view is first encoded into 16 feature channels at about 2 cm per pixel alon
 - Every voxel samples those 16 channels bilinearly at its (u, v) and adds its coverage flag: 17 values per view, **85 channels per voxel** (`VolumeDetector._lift`).
 - The lifted volume is (batch, 85, 128, 44, 46).
 - The two encoders are shared by the views of their modality; a learned 16-value bias per view tells them which view they are reading.
+- **To see it:** `volumetric.input_volume` lifts the encoded views themselves, with the same projection and sampling (`model.lift`). That is what the network has to work with before anything is learned. The viewer's card "What the 3-D detector receives" draws it for any stored passage:
+  - **one transmission view alone:** each voxel holds the attenuation along the whole ray through it, so dense matter smears along the rays;
+  - **top and side together** (the smaller of the two): bright where both rays are dense, at the object itself or at a ghost crossing of two other objects' rays. Ruling out the ghosts is part of what the network learns, helped by the backscatter views.
 
 ### 2.4 The network input: encoded views
 
@@ -258,3 +261,4 @@ Each voxel samples every view's features where it projects (section 2.3), giving
 | Network | `volumetric/model.py` |
 | Targets, loss and decoding | `volumetric/objective.py` |
 | Inference and thresholds | `volumetric/inference.py` |
+| The detector's input in 3-D, and the viewer's card for it | `volumetric/input_volume.py`, `viewer/browse.py`, `viewer/static/app.js` |

@@ -58,7 +58,7 @@ flowchart LR
 | `cameras` | Stop cameras and the add-ons' networks | `CameraRig`, `CameraCapture`, `PlateReader`, `ZeroShotVehicleIdentifier`, `zero_shot_names`, `vehicle_label`, `PersonDetector`, `HeadRays` |
 | `data` | Passages: simulation, storage, plots, summaries | `ScanSample`, `SampleSimulator`, `generate_dataset`, `SampleStore`, `StoredSamples`, `plot_sample`, `describe_dataset` |
 | `detection` | The detector's view encoding; material separability | `encode_view`, `EncodingSpec`, `signatures`, `compare` |
-| `volumetric` | The 3-D detector and the occupancy fusion | `VolumeDataset`, `VolumeDetector`, `VolumeTrainer`, `decode`, `evaluate`, `VolumeScanDetector`, `project_detections`, `OccupancyFusion`, `roof_height_m` |
+| `volumetric` | The 3-D detector and the occupancy fusion | `VolumeDataset`, `VolumeDetector`, `VolumeTrainer`, `decode`, `evaluate`, `VolumeScanDetector`, `project_detections`, `input_volume`, `OccupancyFusion`, `roof_height_m` |
 | `system` | The lane decision and its record | `InspectionPipeline`, `InspectionResult`, `AlarmReason`, `InspectionDatabase` |
 | `realtime` | Live input | `LaneFeed`, `LaneEvent`, `PassageAssembler`, `LaneCalibration`, `LiveInspector`, `Lane` |
 | `viewer` | Local web viewer | `serve`, `DataRoot`, `SplitIndex` |
@@ -68,7 +68,7 @@ Dependencies point one way:
 `realtime`, with the command line (`cli.py`) on top.
 
 `importers` sits beside `scene`. It writes the asset formats the scene reads, using the scene's labels, and the
-anatomy reuses one of its helpers (`bone_lengths`). The `viewer` reads stored data only.
+anatomy reuses one of its helpers (`bone_lengths`). The `viewer` reads stored data only; its view of the detector's 3-D input comes from `volumetric.input_volume`.
 
 ## 2. The shared data types
 

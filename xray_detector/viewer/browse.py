@@ -1,17 +1,20 @@
-"""Browsing of stored datasets: split discovery, a background index for filtering, records and rendered images.
+"""Browsing of stored datasets: split discovery, a background index for filtering, records, rendered images and the
+3-D input volume.
 
 A data directory is either one split (it holds `manifest.json`) or a parent of splits (`train/`, `validation/`,
 `test/`, ...). Only the small JSON records are read to index a split; image arrays are decoded on request, one
-array at a time.
+array at a time, and a passage's input volume (`volumetric.input_volume`) is computed when it is first asked for.
 """
 
 import io
 import json
 import threading
+from base64 import b64encode
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
 
@@ -20,10 +23,19 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from xray_detector.data.sample import HIGH_ENERGY, LOW_ENERGY
-from xray_detector.data.storage import decode_image
-from xray_detector.data.visualization import DISPLAY_ATTENUATION, backscatter_gray, dual_energy_rgb
+from xray_detector.data.storage import SampleStore, decode_image
+from xray_detector.data.visualization import (
+    DISPLAY_ATTENUATION,
+    RATIO_METAL,
+    RATIO_ORGANIC,
+    backscatter_gray,
+    dual_energy_rgb,
+)
+from xray_detector.detection.encoding import EncodingSpec
 from xray_detector.scanner.geometry import Modality, ScanView
+from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.labels import DetectionClass
+from xray_detector.volumetric.input_volume import InputVolume, VolumeLayer, input_volume
 
 MANIFEST: Final = "manifest.json"
 SPLIT_ORDER: Final = ("train", "validation", "test")
@@ -31,6 +43,12 @@ SPLIT_ORDER: Final = ("train", "validation", "test")
 INDEX_WORKERS: Final = 8
 DEFAULT_PAGE: Final = 200
 THREATS: Final = frozenset(c for c in DetectionClass if c.is_threat)
+VOLUME_CACHE: Final = 4
+"""Input volumes kept per split, for stepping back and forth through passages (about 7 MB each)."""
+VOLUME_SCALE_PERCENTILE: Final = 99.5
+"""A layer is sent relative to this percentile of its non-zero voxels, so the threshold spans the layer's own range."""
+EMPTY_LAYER_SCALE: Final = 1.0
+"""Scale of a layer without signal (the encoded inputs' full range)."""
 
 
 class ImageMode(Enum):
@@ -105,12 +123,16 @@ class SplitIndex:
     name: str
     root: Path
     summaries: list[SampleSummary] = field(default_factory=list)
+    portal: PortalSpec = field(default_factory=PortalSpec)
+    """The portal the split was scanned with (for the input volume's projection)."""
 
     def __post_init__(self) -> None:
         self.samples_dir = self.root / "samples"
         self.ids = sorted(int(p.stem) for p in self.samples_dir.glob("*.json"))
         self._known = frozenset(self.ids)
         self.manifest = json.loads((self.root / MANIFEST).read_text(encoding="utf-8"))
+        self.store = SampleStore(self.root)
+        self._volumes = lru_cache(maxsize=VOLUME_CACHE)(self._input_volume)
         self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._index, name=f"index-{self.name}", daemon=True)
         self._thread.start()
@@ -187,6 +209,31 @@ class SplitIndex:
 
         return png(frame.astype(np.float32) / np.iinfo(np.uint8).max)
 
+    def volume_payload(self, sample_id: int, layer: VolumeLayer) -> dict[str, Any]:
+        """One layer of the passage's input volume, what the 3-D detector receives, as base64 bytes (one per voxel,
+        x slowest and z fastest): `values` in units of `scale` and, for transmission layers, `material` on the scale
+        of the 2-D material colours (0 organic, 1 metal)."""
+        volume = self._volumes(sample_id)
+        values = volume.layers[layer]
+        scale = robust_scale(values)
+        payload = {
+            "layer": layer.value,
+            "shape": list(values.shape),
+            "voxel_m": volume.spec.voxel_m,
+            "minimum_m": list(volume.spec.minimum_m),
+            "scale": scale,
+            "values": voxel_bytes(values / scale),
+        }
+
+        if layer.is_transmission:
+            payload["material"] = voxel_bytes(material_share(volume.material[layer]))
+
+        return payload
+
+    def _input_volume(self, sample_id: int) -> InputVolume:
+        self._stem(sample_id)
+        return input_volume(self.store.read(sample_id), portal=self.portal)
+
     def _stem(self, sample_id: int) -> Path:
         if sample_id not in self._known:
             raise KeyError(f"{self.name} has no sample {sample_id}")
@@ -214,22 +261,45 @@ def _transmission_gray(attenuation: NDArray) -> NDArray:
 
 def png(image: NDArray) -> bytes:
     """Encode a 0..1 grey (H, W) or colour (H, W, 3) image."""
-    pixels = np.round(np.clip(image, 0.0, 1.0) * np.iinfo(np.uint8).max).astype(np.uint8)
     buffer = io.BytesIO()
-    Image.fromarray(pixels).save(buffer, format="PNG")
+    Image.fromarray(_bytes(image)).save(buffer, format="PNG")
     return buffer.getvalue()
 
 
-class DataRoot:
-    """The splits under a data directory."""
+def voxel_bytes(values: NDArray) -> str:
+    """0..1 voxel values as base64 bytes, in the array's order."""
+    return b64encode(_bytes(values).tobytes()).decode("ascii")
 
-    def __init__(self, path: str | Path) -> None:
+
+def _bytes(values: NDArray) -> NDArray[np.uint8]:
+    return np.round(np.clip(values, 0.0, 1.0) * np.iinfo(np.uint8).max).astype(np.uint8)
+
+
+def robust_scale(values: NDArray) -> float:
+    """The VOLUME_SCALE_PERCENTILE of a layer's non-zero voxels."""
+    signal = values[values > 0]
+    return float(np.percentile(signal, VOLUME_SCALE_PERCENTILE)) if signal.size else EMPTY_LAYER_SCALE
+
+
+def material_share(proxy: NDArray, encoding: EncodingSpec = EncodingSpec()) -> NDArray:
+    """An encoded material proxy on the scale of the 2-D material colours: 0 organic, 1 metal."""
+    ratio = encoding.ratio_low + proxy * (encoding.ratio_high - encoding.ratio_low)
+    return np.clip((ratio - RATIO_ORGANIC) / (RATIO_METAL - RATIO_ORGANIC), 0.0, 1.0)
+
+
+class DataRoot:
+    """The splits under a data directory, scanned with `portal` (default: the reference portal)."""
+
+    def __init__(self, path: str | Path, portal: PortalSpec | None = None) -> None:
         self.path = Path(path).resolve()
 
         if not self.path.is_dir():
             raise FileNotFoundError(f"no data directory at {self.path}")
 
-        self.splits = {s.name: s for s in (SplitIndex(name, root) for name, root in _split_dirs(self.path))}
+        portal = portal or PortalSpec()
+        self.splits = {
+            s.name: s for s in (SplitIndex(name, root, portal=portal) for name, root in _split_dirs(self.path))
+        }
 
         if not self.splits:
             raise FileNotFoundError(f"{self.path} holds no dataset (no {MANIFEST} in it or its sub-directories)")

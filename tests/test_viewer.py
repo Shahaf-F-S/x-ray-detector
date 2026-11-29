@@ -4,6 +4,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from base64 import b64decode
 
 import numpy as np
 import pytest
@@ -11,15 +12,20 @@ import pytest
 from xray_detector.data.generation import generate_dataset
 from xray_detector.data.simulation import SimulationConfig
 from xray_detector.scanner.geometry import ScanView
+from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.assets.catalog import HUMAN_FAMILY, AssetCatalog, AssetSplit
 from xray_detector.scene.assets.humans import HumanPose
 from xray_detector.viewer.browse import DataRoot, ImageMode, LabelFilter, SampleSummary
 from xray_detector.viewer.models import catalog_payload, human_payload, vehicle_payload
 from xray_detector.viewer.server import make_server
+from xray_detector.volumetric.geometry import VolumeSpec
+from xray_detector.volumetric.input_volume import VolumeLayer
 
 VIEW = ScanView.TRANSMISSION_TOP
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 INDEX_TIMEOUT_S = 30.0
+VOLUME_PORTAL_SCALE = 4.0
+"""All five views at a quarter of the reference sampling: what the input volume needs, quickly."""
 
 
 @pytest.fixture(scope="module")
@@ -77,6 +83,20 @@ def test_every_display_mode_renders_a_png(data, mode):
     assert png.startswith(PNG_SIGNATURE)
 
 
+def test_the_input_volume_is_sent_one_byte_per_voxel(tmp_path, cpu):
+    portal = PortalSpec().scaled(VOLUME_PORTAL_SCALE)
+    config = SimulationConfig(split=AssetSplit.TEST, portal=portal, cameras=None)
+    generate_dataset(config, tmp_path / "test", n_samples=1, device="cpu", show_progress=False)
+    split = DataRoot(tmp_path, portal=portal).split("test")
+    shape = VolumeSpec().shape
+
+    for layer in (VolumeLayer.TRANSMISSION_BOTH, VolumeLayer.BACKSCATTER_LEFT):
+        payload = split.volume_payload(0, layer=layer)
+        assert payload["layer"] == layer.value and payload["shape"] == list(shape) and payload["scale"] > 0
+        assert len(b64decode(payload["values"])) == np.prod(shape)
+        assert ("material" in payload) == layer.is_transmission
+
+
 def test_model_payloads_describe_solids_seats_and_bodies():
     vehicle = vehicle_payload("vehicle_suv/031")
     assert len(vehicle["solids"]) > 100 and vehicle["seats"] and vehicle["zones"]
@@ -130,6 +150,9 @@ def test_http_api_serves_the_app_data_and_images(server):
         ("/api/sample?split=nowhere&id=0", 404),
         ("/api/sample?split=train&id=x", 400),
         ("/api/image?split=train&id=0&view=transmission_top&mode=sepia", 400),
+        ("/api/volume?split=train&id=0&layer=nowhere", 400),
+        ("/api/volume?split=train&id=0", 422),  # One view, scanned with a coarser portal: no input volume.
+        ("/api/volume?split=train&id=999", 404),
         ("/static/../server.py", 404),
         ("/no/such/page", 404),
     ],

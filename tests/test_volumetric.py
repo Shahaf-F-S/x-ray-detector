@@ -12,6 +12,7 @@ from xray_detector.cli import _augmentation, build_parser
 from xray_detector.data.simulation import SampleSimulator, SimulationConfig
 from xray_detector.detection.encoding import BACKSCATTER_CHANNELS, TRANSMISSION_CHANNELS
 from xray_detector.scanner.geometry import Modality, ScanView
+from xray_detector.scanner.portal import PortalSpec
 from xray_detector.scene.labels import DetectionClass
 from xray_detector.volumetric.dataset import (
     CLASSES,
@@ -23,6 +24,7 @@ from xray_detector.volumetric.dataset import (
 )
 from xray_detector.volumetric.evaluation import PassageResult, average_precision, evaluate
 from xray_detector.volumetric.geometry import GridTransform, ViewProjection, VolumeSpec, fractional_rows
+from xray_detector.volumetric.input_volume import BACKSCATTER_LAYERS, VolumeLayer, input_volume
 from xray_detector.volumetric.model import VolumeDetector, VolumeModelConfig
 from xray_detector.volumetric.objective import Detections, decode, detection_losses, heatmap_targets
 from xray_detector.volumetric.occupancy import (
@@ -56,6 +58,28 @@ def test_views_are_encoded_into_their_input_channels(samples, portal):
     channels = {Modality.TRANSMISSION: TRANSMISSION_CHANNELS, Modality.BACKSCATTER: BACKSCATTER_CHANNELS}
     assert all(image.shape[0] == channels[view.modality] for view, image in item.images.items())
     assert all(0.0 <= image.min() and image.max() <= 1.0 for image in item.images.values())
+
+
+def test_the_input_volume_lifts_every_view_into_the_grid(samples, portal):
+    volume = input_volume(samples[0], portal=portal, volume=COARSE)
+    layers = volume.layers
+    assert set(layers) == set(VolumeLayer)
+    assert all(v.shape == COARSE.shape and 0.0 <= v.min() and v.max() <= 1.0 for v in layers.values())
+    top, side = layers[VolumeLayer.TRANSMISSION_TOP], layers[VolumeLayer.TRANSMISSION_SIDE]
+    assert np.array_equal(layers[VolumeLayer.TRANSMISSION_BOTH], np.minimum(top, side))
+    backscatter = np.max([layers[layer] for layer in BACKSCATTER_LAYERS], axis=0)
+    assert np.array_equal(layers[VolumeLayer.BACKSCATTER_ANY], backscatter)
+    assert set(volume.material) == {layer for layer in VolumeLayer if layer.is_transmission}
+    # A person is dense in both transmission views; most of the grid (air, thin panels) is not.
+    person = next(o for o in samples[0].objects if o.label in (DetectionClass.OCCUPANT, DetectionClass.HIDDEN_PERSON))
+    voxel = tuple(COARSE.to_voxels(np.asarray(person.center_m)).astype(int))
+    both = layers[VolumeLayer.TRANSMISSION_BOTH]
+    assert both[voxel] > np.median(both)
+
+
+def test_the_input_volume_needs_the_portal_the_passage_was_scanned_with(samples):
+    with pytest.raises(ValueError, match="another portal"):
+        input_volume(samples[0], portal=PortalSpec(), volume=COARSE)
 
 
 @pytest.mark.parametrize("view", VIEWS)
