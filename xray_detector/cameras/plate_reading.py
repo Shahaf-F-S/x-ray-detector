@@ -76,7 +76,7 @@ class SimulatedPlateReader:
 
 
 class FastAlprPlateReader:
-    """Existing ALPR model: `pip install "fast-alpr[onnx]"` (MIT). Its ONNX weights download on first use."""
+    """Existing ALPR model: fast-alpr (MIT). Its ONNX weights download on first use."""
 
     def __init__(
         self,
@@ -84,8 +84,6 @@ class FastAlprPlateReader:
         ocr_model: str = "cct-xs-v2-global-model",
         camera: CameraPosition = CameraPosition.PLATE,
     ) -> None:
-        from fast_alpr import ALPR
-
         # noinspection bad-argument-type
         self.alpr = ALPR(detector_model=detector_model, ocr_model=ocr_model)
         self.camera = camera

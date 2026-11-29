@@ -52,15 +52,9 @@ class ImageTextEncoder(Protocol):
 
 
 class OpenClipEncoder:
-    """An OpenCLIP model (`pip install .[openclip]`; its weights download from Hugging Face on first use)."""
+    """An OpenCLIP model (its weights download from Hugging Face on first use)."""
 
     def __init__(self, model: str, pretrained: str, device: torch.device) -> None:
-        try:
-            open_clip = importlib.import_module("open_clip")
-
-        except ImportError as error:
-            raise ImportError("the zero-shot identifier needs OpenCLIP: pip install .[openclip]") from error
-
         self.model, _, _ = open_clip.create_model_and_transforms(model, pretrained=pretrained, device=device)
         self.model = self.model.eval()
         self.tokenizer = open_clip.get_tokenizer(model)

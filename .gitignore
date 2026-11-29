@@ -6,7 +6,6 @@ __pycache__/
 # Generated datasets, training runs and renders (large; security-sensitive, spec section 7)
 /data/
 /runs/
-/renders/
 /outputs/
 /records/
 /reports/
